@@ -71,9 +71,12 @@ import com.fongmi.android.tv.playback.PlaybackOrientation;
 import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.setting.LiveEpgSetting;
 import com.fongmi.android.tv.setting.LiveSetting;
+import com.fongmi.android.tv.setting.PlayerButtonSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.CustomCspSetting;
 import com.fongmi.android.tv.setting.Setting;
+import com.fongmi.android.tv.theme.LiveListScrim;
+import com.fongmi.android.tv.theme.PlaybackMenuScrim;
 import com.fongmi.android.tv.ui.adapter.ChannelAdapter;
 import com.fongmi.android.tv.ui.helper.PipExitDecision;
 import com.fongmi.android.tv.ui.adapter.EpgDataAdapter;
@@ -106,8 +109,10 @@ import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 public class LiveActivity extends PlaybackActivity implements CustomKeyDown.Listener, TrackDialog.Listener, Biometric.Callback, PassListener, ConfigListener, LiveListener, GroupAdapter.OnClickListener, ChannelAdapter.OnClickListener, EpgDataAdapter.OnClickListener, CastDialog.Listener, InfoDialog.Listener, LiveControlDialog.Listener, LiveEpgDialog.Listener {
 
@@ -116,6 +121,8 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private static final long PLAYBACK_END_RETRY_DELAY = 500;
     private static final long LIVE_BUFFERING_TIMEOUT = 15000;
     private static final String ORIENTATION_TAG = "LiveOrientation";
+    // 👇 保留你的电视端专属隐藏时间
+    private static final long INTERVAL_LIVE_TV_HIDE = 15000L;
 
     private ActivityLiveBinding mBinding;
     private ChannelAdapter mChannelAdapter;
@@ -128,6 +135,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private PlayerOsdController mOsd;
     private Result mPendingStartResult;
     private List<Group> mHides;
+    private Map<String, View> mActionButtons;
     private String mPlaybackKey;
     private String mPendingReloadUrl;
     private String mPendingReloadMsg;
@@ -139,8 +147,12 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private Runnable mEndRetry;
     private Runnable mBufferingTimeout;
     private boolean rotate;
+    private boolean livePortraitFullscreen;
     private int count;
     private boolean mFailedThisSession;
+    // 👇 融合原作者的防死循环换线变量
+    private int mLineFallbackAnchor = -1;
+    private boolean mLineFallbackExhausted;
     private PiP mPiP;
     private boolean mKeepPlaybackAfterPipExit;
     private OneShotPreDrawListener pipEntryListener;
@@ -158,6 +170,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private int groupBasePaddingBottom;
     private int channelBasePaddingBottom;
     private int epgBasePaddingBottom;
+    private int statusBarInset;
 
     public static void start(Context context) {
         context.startActivity(new Intent(context, LiveActivity.class).putExtra("empty", LiveConfig.isEmpty()));
@@ -269,7 +282,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mHides = new ArrayList<>();
         mR1 = this::hideControl;
         mR2 = this::setTraffic;
-        mBufferingTimeout = this::startFlow;
+        mBufferingTimeout = this::onBufferingTimeout; // 👈 采用原作者的超时处理
         mR3 = this::hideInfo;
         mEndRetry = this::checkNext;
         mPiP = new PiP();
@@ -284,17 +297,25 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
             public String getTitle() {
                 return mChannel == null ? "" : mChannel.getName();
             }
+
+            @Override
+            public boolean isFullscreen() {
+                return !isEmbeddedLiveUi() && !isInPictureInPictureMode();
+            }
         }, 12f);
         setVideoView();
         setNavigation();
         setViewModel();
         applyPadLiveMode();
+        setupActionButtons(); // 👈 融合原作者：播放器按钮配置
         mBinding.exo.post(() -> applyLiveResizeMode(LiveSetting.getScale()));
     }
 
     private void applyPlaybackOverlay() {
         mBinding.control.getRoot().setBackgroundResource(R.color.transparent);
-        mBinding.control.bottom.setBackgroundResource(Setting.isPlaybackOverlayEnabled() ? R.drawable.shape_controller_scrim : R.color.transparent);
+        // 👈 融合原作者：高级主题遮罩
+        if (Setting.isPlaybackOverlayEnabled()) mBinding.control.bottom.setBackground(PlaybackMenuScrim.create(this));
+        else mBinding.control.bottom.setBackgroundResource(R.color.transparent);
     }
 
     @Override
@@ -375,6 +396,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void setupWindowInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(mBinding.getRoot(), (view, insets) -> {
+            updateStatusBarInset(insets);
             updateLiveListBottomInset(insets);
             return insets;
         });
@@ -411,6 +433,35 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void setPlayerKernel() {
         mBinding.control.action.player.setText(player().getPlayerText());
+    }
+
+    // 👈 融合原作者：播放器按钮配置
+    private void setupActionButtons() {
+        mActionButtons = new HashMap<>();
+        addActionButton(PlayerButtonSetting.PLAYER, mBinding.control.action.player);
+        addActionButton(PlayerButtonSetting.DECODE, mBinding.control.action.decode);
+        addActionButton(PlayerButtonSetting.PLAY_PARAMS, mBinding.control.action.playParams);
+        addActionButton(PlayerButtonSetting.SPEED, mBinding.control.action.speed);
+        addActionButton(PlayerButtonSetting.SCALE, mBinding.control.action.scale);
+        addActionButton(PlayerButtonSetting.CHANGE, mBinding.control.action.change);
+        addActionButton(PlayerButtonSetting.TEXT, mBinding.control.action.text);
+        addActionButton(PlayerButtonSetting.AUDIO, mBinding.control.action.audio);
+        addActionButton(PlayerButtonSetting.VIDEO, mBinding.control.action.video);
+        PlayerButtonSetting.applyOrder(mBinding.control.action.container, mActionButtons);
+    }
+
+    private void addActionButton(String id, View view) {
+        mActionButtons.put(id, view);
+    }
+
+    private void applyActionButtonVisibility() {
+        if (mActionButtons == null) return;
+        mBinding.control.action.player.setVisibility(View.VISIBLE);
+        mBinding.control.action.decode.setVisibility(View.VISIBLE);
+        mBinding.control.action.playParams.setVisibility(View.VISIBLE);
+        mBinding.control.action.scale.setVisibility(View.VISIBLE);
+        mBinding.control.action.change.setVisibility(View.VISIBLE);
+        PlayerButtonSetting.applyVisibility(mActionButtons);
     }
 
     private void setScale(int scale) {
@@ -494,14 +545,24 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void getLive() {
         Live live = getHome();
+        setSource(live); // 👈 融合原作者：显示当前直播源
         if (!live.getGroups().isEmpty()) renderLive(live);
         mViewModel.parse(live);
         showProgress();
     }
 
+    private void setSource(Live live) {
+        String name = live == null ? "" : live.getDisplayName();
+        boolean named = !name.isEmpty();
+        String label = named ? name : getString(R.string.live_control_source);
+        mBinding.control.action.source.setText(label);
+        mBinding.control.action.source.setContentDescription(named ? getString(R.string.live_control_source_named, name) : null);
+        refreshControlDialog();
+    }
+
     private void renderLive(Live live) {
         if (live == null || live.getGroups().isEmpty()) {
-            if (LiveSetting.isSourceFallback()) startFlow();
+            if (LiveSetting.isSourceFallback()) startSourceFallback();
             return;
         }
         if (liveMenuRendered) return;
@@ -521,7 +582,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void setWidth(Live live) {
         if (isEmbeddedLiveUi()) return;
         int padding = ResUtil.dp2px(48);
-        if (live.getWidth() == 0) for (Group item : live.getGroups()) live.setWidth(Math.max(live.getWidth(), ResUtil.getTextWidth(item.getName(), 14)));
+        if (live.getWidth() == 0) for (Group item : live.getGroups()) live.setWidth(Math.max(live.getWidth(), ResUtil.getTextWidth(item.getDisplayName(), 14)));
         int width = live.getWidth() == 0 ? 0 : Math.min(live.getWidth() + padding, ResUtil.getScreenWidth() / 4);
         setWidth(mBinding.group, width);
     }
@@ -616,8 +677,20 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void onRotate() {
         Log.i(ORIENTATION_TAG, "rotate clicked embedded=" + isEmbeddedLiveUi() + " " + orientationState());
-        if (isEmbeddedLiveUi()) enterFullscreenLive();
-        else exitFullscreenLive();
+        if (isEmbeddedLiveUi()) {
+            enterFullscreenLive();
+        } else if (ResUtil.isPad()) {
+            toggleFullscreenOrientation();
+        } else {
+            exitFullscreenLive();
+        }
+    }
+
+    private void toggleFullscreenOrientation() {
+        livePortraitFullscreen = !livePortraitFullscreen;
+        Log.i(ORIENTATION_TAG, "rotate fullscreen portrait=" + livePortraitFullscreen + " " + orientationState());
+        setR1Callback();
+        requestOrientation("rotate-fullscreen-pad", getFullscreenOrient());
     }
 
     private void onPiP() {
@@ -690,6 +763,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private void exitFullscreenLive() {
+        livePortraitFullscreen = false;
         setRotate(false);
         hideInfo();
         hideControl();
@@ -702,7 +776,8 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private int getFullscreenOrient() {
-        return ResUtil.isPad() ? ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE : PlaybackOrientation.getEnterFullscreenOrientation(player().isPortrait());
+        if (ResUtil.isPad()) return livePortraitFullscreen ? ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
+        return PlaybackOrientation.getEnterFullscreenOrientation(player().isPortrait());
     }
 
     private int getEmbeddedOrient() {
@@ -881,6 +956,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         hideUI(true);
     }
 
+    // 👇 保留你的逻辑：长列表不关闭，走你的 15 秒计时
     private void hideUI(boolean syncPosition) {
         if (isEmbeddedLiveUi()) {
             keepLiveMenuVisible();
@@ -957,12 +1033,13 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void showControl() {
         if (service() == null || isInPictureInPictureMode()) return;
+        setTrackVisible();
         setPlayParamsState();
         boolean embedded = isEmbeddedLiveUi();
         if (!embedded && isVisible(mBinding.recycler)) hideUI(false);
         mBinding.control.info.setVisibility(player().isEmpty() ? View.GONE : View.VISIBLE);
         mBinding.control.cast.setVisibility(View.GONE);
-        mBinding.control.right.rotate.setVisibility(isLock() || isPadLiveFullscreenMode() ? View.GONE : View.VISIBLE);
+        mBinding.control.right.rotate.setVisibility(isLock() ? View.GONE : View.VISIBLE);
         mBinding.control.center.setVisibility(isLock() ? View.GONE : View.VISIBLE);
         mBinding.control.bottom.setVisibility(isLock() ? View.GONE : View.VISIBLE);
         mBinding.control.action.getRoot().setVisibility(embedded ? View.GONE : View.VISIBLE);
@@ -995,6 +1072,9 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mBinding.control.action.playParams.setSelected(visible);
         mBinding.control.osdDiagnostics.setSelected(visible);
         mBinding.control.osdDiagnostics.setAlpha(visible ? 1f : 0.6f);
+        boolean entry = PlayerButtonSetting.isVisible(PlayerButtonSetting.PLAY_PARAMS) && service() != null && !player().isEmpty();
+        mBinding.control.osdDiagnostics.setVisibility(entry ? View.VISIBLE : View.GONE);
+        applyActionButtonVisibility();
     }
 
     private void showInfo() {
@@ -1032,6 +1112,12 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         App.post(mR3, Constant.INTERVAL_HIDE);
     }
 
+    // 👇 你的自定义 15 秒隐藏 UI 计时器
+    private void setUITimer() {
+        App.removeCallbacks(mR4);
+        App.post(mR4, INTERVAL_LIVE_TV_HIDE);
+    }
+
     private void onToggle() {
         if (isEmbeddedLiveUi()) {
             if (isVisible(mBinding.control.getRoot())) hideControl();
@@ -1065,6 +1151,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         });
     }
 
+    // 👇 你的逻辑：点击分组保持侧边栏 15 秒
     @Override
     public void onItemClick(Group item) {
         mGroupAdapter.setSelected(mGroup = item);
@@ -1073,6 +1160,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         if (!item.isKeep() || ++count < 5 || mHides.isEmpty()) return;
         if (Biometric.enable()) Biometric.show(this);
         else PassDialog.create().show(this);
+        setUITimer(); // 重置计时器
         resetPass();
     }
 
@@ -1101,10 +1189,12 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         } else if (mGroup != null) {
             mGroup.setPosition(mChannelAdapter.setSelected(item.group(mGroup)));
             mChannel = item;
+            resetLineFallback();
             setArtwork();
             showInfo();
             hideUI(syncPosition);
             fetch();
+            setUITimer(); // 👈 你的逻辑：切台后重置计时器，不关闭侧边栏
             rememberLineClick(item);
         }
     }
@@ -1325,12 +1415,11 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mPendingReloadMsg = null;
     }
 
+    // 👈 融合原作者：同 URL 重载失败的处理
     private void handleSameReloadUrl(String msg) {
-        if (mChannel != null && !mChannel.isOnly()) {
-            nextLine(true);
-        } else {
-            onError(msg);
-        }
+        if (advanceLineForFallback()) return;
+        App.removeCallbacks(mBufferingTimeout);
+        showError(msg);
     }
 
     private void checkControl() {
@@ -1470,7 +1559,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     @Override
     protected boolean onSourceHttpError(int statusCode, String msg) {
-        if (!LiveSetting.isSourceFallback()) return false;
+        if (!LiveSetting.isChange() && !LiveSetting.isSourceFallback()) return false;
         onError(msg);
         return true;
     }
@@ -1487,6 +1576,11 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
             showError(msg);
             startFlow();
         }
+    }
+
+    // 👈 融合原作者：缓冲超时处理
+    private void onBufferingTimeout() {
+        if (!startFlow()) showError(ResUtil.getString(R.string.error_play_url));
     }
 
     @Override
@@ -1521,6 +1615,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
                 checkControl();
                 player().reset();
                 mFailedThisSession = false;
+                resetLineFallback(); // 👈 加回原作者的防死循环重置
                 break;
             case Player.STATE_ENDED:
                 checkEnded();
@@ -1590,11 +1685,11 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     @Override
     public void setLive(Live item) {
-        if (item.isSelected()) item.getGroups().clear();
         LiveConfig.get().setHome(item);
         player().reset();
         player().clear();
         player().stop();
+        resetLineFallback();
         resetAdapter();
         hideControl();
         getLive();
@@ -1641,6 +1736,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mBinding.control.action.audio.setVisibility(player().haveTrack(C.TRACK_TYPE_AUDIO) ? View.VISIBLE : View.GONE);
         mBinding.control.action.video.setVisibility(player().haveTrack(C.TRACK_TYPE_VIDEO) ? View.VISIBLE : View.GONE);
         mBinding.control.action.speed.setVisibility(player().isVod() ? View.VISIBLE : View.GONE);
+        applyActionButtonVisibility();
     }
 
     private MediaMetadata buildMetadata() {
@@ -1655,17 +1751,44 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         player().setMetadata(buildMetadata());
     }
 
-    private void startFlow() {
-        Live next = LiveSetting.isSourceFallback() ? LiveConfig.getNextHome() : null;
-        LiveSourceFallbackPolicy.Action action = LiveSourceFallbackPolicy.decide(
+    // 👈 融合原作者的防死循环回退策略
+    private boolean startFlow() {
+        LiveSourceFallbackPolicy.Action action = LiveSourceFallbackPolicy.decideLineFailure(
                 LiveSetting.isChange(),
-                LiveSetting.isSourceFallback(),
                 mChannel != null,
-                mChannel == null || mChannel.isLast(),
-                mChannel == null || mChannel.isOnly(),
+                mChannel != null && !mChannel.isOnly());
+        return action == LiveSourceFallbackPolicy.Action.NEXT_LINE && advanceLineForFallback();
+    }
+
+    private void startSourceFallback() {
+        Live next = LiveConfig.getNextHome();
+        LiveSourceFallbackPolicy.Action action = LiveSourceFallbackPolicy.decideSourceFailure(
+                LiveSetting.isSourceFallback(),
                 next != null);
-        if (action == LiveSourceFallbackPolicy.Action.NEXT_LINE) nextLine(true);
-        else if (action == LiveSourceFallbackPolicy.Action.NEXT_SOURCE) setLive(next);
+        if (action == LiveSourceFallbackPolicy.Action.NEXT_SOURCE) setLive(next);
+    }
+
+    private boolean advanceLineForFallback() {
+        if (isLineFallbackExhausted()) return false;
+        if (mChannel == null || mChannel.isOnly()) return false;
+        if (mLineFallbackAnchor < 0) mLineFallbackAnchor = mChannel.getIndex();
+        mChannel.switchLine(true);
+        if (mChannel.getIndex() == mLineFallbackAnchor) {
+            mLineFallbackExhausted = true;
+            return false;
+        }
+        showInfo();
+        fetch();
+        return true;
+    }
+
+    private boolean isLineFallbackExhausted() {
+        return mLineFallbackExhausted;
+    }
+
+    private void resetLineFallback() {
+        mLineFallbackAnchor = -1;
+        mLineFallbackExhausted = false;
     }
 
     private boolean prevGroup() {
@@ -1721,6 +1844,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void nextLine(boolean show) {
         if (mChannel == null || mChannel.isOnly()) return;
+        resetLineFallback();
         mChannel.switchLine(true);
         if (show) showInfo();
         else setInfo();
@@ -1730,6 +1854,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void setLine(int position) {
         if (mChannel == null || position < 0 || position >= mChannel.getUrls().size()) return;
         if (mChannel.getIndex() == position) return;
+        resetLineFallback();
         mChannel.setIndex(position);
         setInfo();
         fetch();
@@ -1855,6 +1980,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         onToggle();
     }
 
+    // 👈 保留你的左右半屏点击逻辑
     @Override
     public void onSingleTap(float x, float width) {
         if (isLock()) {
@@ -1947,6 +2073,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
             cancelPendingLivePiP(false);
         }
         setVideoView(isInPictureInPictureMode);
+        applyStatusBarInset();
         if (isInPictureInPictureMode) {
             dismissLiveControlDialog();
             hideControl();
@@ -2034,6 +2161,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         updateLiveMenuInsets();
         if (isEmbeddedLiveUi()) {
             Util.showSystemUI(this);
+            ViewCompat.requestApplyInsets(mBinding.getRoot());
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
             WindowInsetsControllerCompat insets = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
@@ -2057,6 +2185,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
             keepLiveMenuVisible();
         }
         embeddedUiMode = embedded;
+        applyStatusBarInset();
         updateControlInsets();
         updateVideoHeight(videoSize);
         applyLiveResizeMode(LiveSetting.getScale());
@@ -2084,7 +2213,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void applyLiveListStyle() {
         if (mBinding == null) return;
         if (liveMenuOverlay) {
-            mBinding.recycler.setBackgroundResource(R.drawable.shape_live_list);
+            mBinding.recycler.setBackground(LiveListScrim.create(this));
         } else {
             mBinding.recycler.setBackgroundResource(LiveSetting.isListStyleClassic() ? R.color.transparent : R.drawable.shape_live_embedded_list);
         }
@@ -2111,7 +2240,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         if (mBinding.getRoot() instanceof LinearLayoutCompat root) {
             LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0);
             params.weight = 14;
-            root.addView(mBinding.recycler, Math.min(1, root.getChildCount()), params);
+            root.addView(mBinding.recycler, Math.min(root.indexOfChild(mBinding.video) + 1, root.getChildCount()), params);
         } else if (mBinding.getRoot() instanceof FrameLayout root) {
             root.addView(mBinding.recycler, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
         }
@@ -2155,6 +2284,21 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT);
         params.weight = weight;
         view.setLayoutParams(params);
+    }
+
+    private void updateStatusBarInset(@Nullable WindowInsetsCompat insets) {
+        int top = insets == null ? 0 : insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
+        if (top > 0) statusBarInset = top;
+        applyStatusBarInset();
+    }
+
+    private void applyStatusBarInset() {
+        if (mBinding.statusBar == null) return;
+        ViewGroup.LayoutParams params = mBinding.statusBar.getLayoutParams();
+        int height = isEmbeddedLiveUi() ? statusBarInset : 0;
+        if (params.height == height) return;
+        params.height = height;
+        mBinding.statusBar.setLayoutParams(params);
     }
 
     private void updateLiveMenuInsets() {
@@ -2213,6 +2357,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         return Math.max(ResUtil.dp2px(180), Math.min(height, max));
     }
 
+    // 👈 保留你的行为：重写了 onStart，替代原作者
     @Override
     protected void onStart() {
         super.onStart();
@@ -2234,6 +2379,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         if (!isAudioOnly()) setStop(true);
     }
 
+    // 👈 保留你的返回键逻辑，但要兼容全屏退出
     @Override
     protected void onBackInvoked() {
         if (isLock()) {

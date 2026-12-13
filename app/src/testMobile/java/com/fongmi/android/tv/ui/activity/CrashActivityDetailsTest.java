@@ -25,12 +25,10 @@ public class CrashActivityDetailsTest {
     @Test
     public void errorDetailsUseTheFullBuildVersionShownByAbout() throws Exception {
         String source = read("app/src/main/java/com/fongmi/android/tv/ui/activity/CrashActivity.java");
-        int message = source.indexOf(".setMessage(getString(R.string.crash_details_message");
-        int version = source.indexOf("AppVersion.fullName()", message);
-        int stackTrace = source.indexOf("CustomActivityOnCrash.getAllErrorDetailsFromIntent(this, getIntent())", version);
-
-        assertTrue("Crash details must prepend the About screen's timestamped version to the stack trace",
-                message >= 0 && version > message && stackTrace > version);
+        assertTrue("Crash details must prepend the About screen's timestamped version", source.contains("version = AppVersion.fullName()"));
+        assertTrue(source.contains("getString(R.string.crash_details_message, version, errorDetails())"));
+        assertTrue("historical recovery details must take precedence", source.indexOf("PreviousProcessCrashRecovery.getRecoveryDetails")
+                < source.indexOf("CustomActivityOnCrash.getAllErrorDetailsFromIntent"));
     }
 
     @Test
@@ -43,6 +41,24 @@ public class CrashActivityDetailsTest {
         int restart = source.indexOf("restartApplication()", arm);
         assertTrue("Silent restart must arm one-shot mode before restarting", silentClick >= 0 && arm > silentClick && restart > arm);
         assertTrue(source.contains("CustomActivityOnCrash.restartApplication"));
+    }
+
+    @Test
+    public void crashScreenOffersACopyableLanLogAddress() throws Exception {
+        String source = read("app/src/main/java/com/fongmi/android/tv/ui/activity/CrashActivity.java");
+
+        assertTrue("The crash screen must offer a copy action for the LAN address",
+                source.contains("mBinding.copyLogAddress.setOnClickListener"));
+        assertTrue("The crash screen must offer opening the log page locally",
+                source.contains("mBinding.openLog.setOnClickListener"));
+        assertTrue("The crash session must be prepared before the address is shown",
+                source.contains("CrashLogSession.prepare(this)"));
+        assertTrue("The crash screen must start the LAN log service",
+                source.contains("Server.get().start()") && source.contains("Server.get().getAddress(false)"));
+        assertTrue("The crash screen must keep the screen on while the address is read",
+                source.contains("FLAG_KEEP_SCREEN_ON"));
+        assertTrue("The existing error-details entry must remain available",
+                source.contains("mBinding.details.setOnClickListener(v -> showError())"));
     }
 
     @Test

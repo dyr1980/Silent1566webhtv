@@ -6,6 +6,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -427,7 +428,23 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         // 采用版本B的非全屏设置
         params.width = (int) (ResUtil.getScreenWidth() * getWidth());
         params.height = WindowManager.LayoutParams.WRAP_CONTENT;
+        // 👇 新增：居中显示和背景压暗（既保留非满屏，又显得高级）
+        params.gravity = Gravity.CENTER;
+        params.dimAmount = 0.62f;
+        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        // 👆
         window.setAttributes(params);
+        window.setLayout(params.width, params.height);
+    }
+
+    private void setWidth(float width) {
+        Window window = directDialog != null ? directDialog.getWindow() : getDialog() == null ? null : getDialog().getWindow();
+        if (window != null) {
+            WindowManager.LayoutParams params = window.getAttributes();
+            params.width = (int) (ResUtil.getScreenWidth() * width);
+            window.setAttributes(params);
+            window.setLayout(params.width, params.height);
+        }
     }
 
     private void runAfterFirstPreDraw(String label, Runnable action) {

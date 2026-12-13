@@ -12,6 +12,49 @@ import static org.junit.Assert.assertTrue;
 public class PlayerPlaybackRegressionSourceTest {
 
     @Test
+    public void autoLineFallbackRebuildsRememberedPlayerBeforeFetchingNextLine() throws Exception {
+        String mobile = readMobileJava("com", "fongmi", "android", "tv", "ui", "activity", "VideoActivity.java");
+        String leanback = readLeanbackJava("com", "fongmi", "android", "tv", "ui", "activity", "VideoActivity.java");
+
+        assertAutoLineFallbackRebuildsPlayer("mobile", mobile);
+        assertAutoLineFallbackRebuildsPlayer("leanback", leanback);
+    }
+
+    private static void assertAutoLineFallbackRebuildsPlayer(String label, String source) {
+        String signature = "protected void onError(String msg)";
+        int method = source.indexOf(signature);
+        int next = source.indexOf("\n    @Override", method);
+        assertTrue(label + " onError must exist", method >= 0 && next > method);
+        String body = source.substring(method, next);
+        int stop = body.indexOf("player().stop();");
+        int prepare = body.indexOf("applyHistoryPlayerKernel(true);");
+        int flow = body.indexOf("startFlow();");
+        assertTrue(label + " onError must stop the failed engine before rebuilding it", stop >= 0);
+        assertTrue(label + " onError must recreate the remembered player before automatic line fallback", prepare > stop && prepare < flow);
+        assertTrue(label + " automatic line fallback must still start after cleanup", flow > prepare);
+        assertFalse(label + " onError must not prepare the remembered kernel twice",
+                body.contains("player().preparePlayer(applyHistoryPlayerKernel(), true);"));
+    }
+
+    @Test
+    public void automaticLineFallbackForcePreparesEvenForTheRememberedKernel() throws Exception {
+        String source = readMainJava("com", "fongmi", "android", "tv", "player", "PlayerManager.java");
+        int method = source.indexOf("public void preparePlayer(int type, boolean force)");
+        int methodEnd = source.indexOf("public void switchPlayer(int type, PlaySpec", method);
+        assertTrue("PlayerManager preparePlayer force overload must exist", method >= 0 && methodEnd > method);
+
+        String body = source.substring(method, methodEnd);
+        assertTrue("automatic fallback must force rebuilding even when the remembered kernel is active",
+                body.contains("if (engine == null || player == null || (next == playerType && !force)) return;"));
+        assertTrue("forced automatic fallback must reset the failed video surface",
+                body.contains("callback.onPlayerRebuild(player, force);"));
+        int rebuild = body.indexOf("callback.onPlayerRebuild(player, force);");
+        int clearSpec = body.indexOf("spec = null;");
+        assertTrue("forced automatic fallback must keep ownership while rebuilding the video surface",
+                rebuild >= 0 && clearSpec > rebuild);
+    }
+
+    @Test
     public void episodeNavigationUsesTheFullFlagListAcrossRangePages() throws Exception {
         String mobile = readMobileJava("com", "fongmi", "android", "tv", "ui", "activity", "VideoActivity.java");
         int adjacent = mobile.indexOf("private Episode getAdjacentEpisode(int offset)");
@@ -56,16 +99,16 @@ public class PlayerPlaybackRegressionSourceTest {
 
         assertFocusRefreshAfter(leanback,
                 "private void setEpisodeAdapter(List<Episode> items, boolean scrollToCurrent)",
-                "mBinding.control.action.episodes.setVisibility");
+                "PlayerButtonSetting.apply(mBinding.control.action.episodes, PlayerButtonSetting.EPISODES,");
         assertFocusRefreshAfter(leanback,
                 "private void setQualityVisible(boolean visible)",
-                "mBinding.control.action.actionQuality.setVisibility");
+                "PlayerButtonSetting.apply(mBinding.control.action.actionQuality, PlayerButtonSetting.QUALITY,");
         assertFocusRefreshAfter(leanback,
                 "private void setAdFeedbackVisible()",
                 "mBinding.control.action.adFeedback.setVisibility");
         assertFocusRefreshAfter(mobile,
                 "private void setQualityVisible(boolean visible)",
-                "mBinding.control.action.actionQuality.setVisibility");
+                "PlayerButtonSetting.apply(mBinding.control.action.actionQuality, PlayerButtonSetting.QUALITY,");
         assertFocusRefreshAfter(mobile,
                 "private void setAdFeedbackVisible()",
                 "mBinding.control.action.adFeedback.setVisibility");
@@ -190,6 +233,39 @@ public class PlayerPlaybackRegressionSourceTest {
                         && request < rotateEnd);
         assertFalse("mobile rotate button must not re-request the current portrait layout orientation",
                 source.substring(rotate, rotateEnd).contains("PlaybackOrientation.getRotateOrientation(isPort())"));
+    }
+
+    @Test
+    public void mobileManualRotateSurvivesEpisodeSwitchInsteadOfBeingAutoCorrected() throws Exception {
+        String source = readMobileJava("com", "fongmi", "android", "tv", "ui", "activity", "VideoActivity.java");
+        int rotate = source.indexOf("private void onRotate()");
+        int rotateEnd = source.indexOf("\n    private ", rotate + 1);
+        int check = source.indexOf("private void checkOrientation()");
+        int checkEnd = source.indexOf("\n    private ", check + 1);
+        int enter = source.indexOf("private void enterFullscreen()");
+        int enterEnd = source.indexOf("\n    private ", enter + 1);
+        int exit = source.indexOf("private void exitFullscreen()");
+        int exitEnd = source.indexOf("\n    private ", exit + 1);
+
+        assertTrue("the rotate button must mark the user's explicit choice before requesting it",
+                rotate >= 0 && rotateEnd > rotate
+                        && source.indexOf("manualRotate = true;", rotate) > rotate
+                        && source.indexOf("manualRotate = true;", rotate) < source.indexOf("PlaybackOrientation.getRotateOrientation(isRotate())", rotate)
+                        && source.indexOf("PlaybackOrientation.getRotateOrientation(isRotate())", rotate) < rotateEnd);
+        assertTrue("video-size auto correction must stand down while the user's rotation is in force",
+                check >= 0 && checkEnd > check
+                        && source.indexOf("if (manualRotate) return;", check) > check
+                        && source.indexOf("if (manualRotate) return;", check) < source.indexOf("setRotate(true);", check)
+                        && source.indexOf("setRotate(true);", check) < checkEnd);
+        assertTrue("entering fullscreen must rebuild the automatic baseline from the current video shape",
+                enter >= 0 && enterEnd > enter
+                        && source.indexOf("setRotate(current.isPortrait());", enter) > enter
+                        && source.indexOf("manualRotate = false;", enter) > source.indexOf("setRotate(current.isPortrait());", enter)
+                        && source.indexOf("manualRotate = false;", enter) < enterEnd);
+        assertTrue("leaving fullscreen must end the manual override",
+                exit >= 0 && exitEnd > exit
+                        && source.indexOf("manualRotate = false;", exit) > exit
+                        && source.indexOf("manualRotate = false;", exit) < exitEnd);
     }
 
     @Test
@@ -325,6 +401,89 @@ public class PlayerPlaybackRegressionSourceTest {
                         && refresh > mutation && refresh < methodEnd);
     }
 
+    @Test
+    public void playerButtonHiddenSwitchOwnsEveryCatalogManagedView() throws Exception {
+        String setting = readMainJava("com", "fongmi", "android", "tv", "setting", "PlayerButtonSetting.java");
+        String mobile = readMobileJava("com", "fongmi", "android", "tv", "ui", "activity", "VideoActivity.java");
+        String leanback = readLeanbackJava("com", "fongmi", "android", "tv", "ui", "activity", "VideoActivity.java");
+        String tmdb = readMainJava("com", "fongmi", "android", "tv", "ui", "activity", "TmdbDetailActivity.java");
+        String mobileSheet = readMobileJava("com", "fongmi", "android", "tv", "ui", "dialog", "ControlDialog.java");
+        String leanbackSheet = readLeanbackJava("com", "fongmi", "android", "tv", "ui", "dialog", "ControlDialog.java");
+
+        assertTrue("PlayerButtonSetting must expose the single visibility judge",
+                setting.contains("public static void apply(View view, String id, boolean available) {"));
+        assertTrue("the judge must AND the feature state with the user's hidden preference",
+                setting.contains("view.setVisibility(available && isVisible(id) ? View.VISIBLE : View.GONE);"));
+
+        assertUsesSharedSwitch("mobile", mobile, new String[]{
+                "PlayerButtonSetting.apply(mBinding.control.action.episodes, PlayerButtonSetting.EPISODES, size >= 2);",
+                "PlayerButtonSetting.apply(mBinding.control.action.next, PlayerButtonSetting.NEXT, size >= 2);",
+                "PlayerButtonSetting.apply(mBinding.control.action.prev, PlayerButtonSetting.PREV, size >= 2);",
+                "PlayerButtonSetting.apply(mBinding.control.action.actionQuality, PlayerButtonSetting.QUALITY, visible);",
+                "PlayerButtonSetting.apply(mBinding.control.action.text, PlayerButtonSetting.TEXT,",
+                "PlayerButtonSetting.apply(mBinding.control.action.audio, PlayerButtonSetting.AUDIO,",
+                "PlayerButtonSetting.apply(mBinding.control.action.video, PlayerButtonSetting.VIDEO,",
+                "PlayerButtonSetting.apply(mBinding.control.action.title, PlayerButtonSetting.TITLE,"
+        }, new String[]{
+                "mBinding.control.action.title.setVisibility(",
+                "mBinding.control.action.actionQuality.setVisibility("
+        });
+
+        assertUsesSharedSwitch("leanback", leanback, new String[]{
+                "PlayerButtonSetting.apply(mBinding.control.action.episodes, PlayerButtonSetting.EPISODES, items.size() >= 2);",
+                "PlayerButtonSetting.apply(mBinding.control.action.actionQuality, PlayerButtonSetting.QUALITY, visible);",
+                "PlayerButtonSetting.apply(mBinding.control.action.text, PlayerButtonSetting.TEXT,",
+                "PlayerButtonSetting.apply(mBinding.control.action.audio, PlayerButtonSetting.AUDIO,",
+                "PlayerButtonSetting.apply(mBinding.control.action.video, PlayerButtonSetting.VIDEO,",
+                "PlayerButtonSetting.apply(mBinding.control.action.title, PlayerButtonSetting.TITLE,",
+                "PlayerButtonSetting.apply(mBinding.control.action.cast, PlayerButtonSetting.CAST,",
+                "PlayerButtonSetting.apply(mBinding.control.action.panDiagnostic, PlayerButtonSetting.PAN_DIAGNOSTIC,",
+                "PlayerButtonSetting.apply(mBinding.control.action.immersiveAudio, PlayerButtonSetting.IMMERSIVE_AUDIO,",
+                "PlayerButtonSetting.apply(mBinding.control.action.fullscreen, PlayerButtonSetting.FULLSCREEN,"
+        }, new String[]{
+                "mBinding.control.action.title.setVisibility(",
+                "mBinding.control.action.cast.setVisibility(",
+                "mBinding.control.action.panDiagnostic.setVisibility(",
+                "mBinding.control.action.immersiveAudio.setVisibility(",
+                "mBinding.control.action.fullscreen.setVisibility("
+        });
+
+        assertUsesSharedSwitch("fusion inline", tmdb, new String[]{
+                "PlayerButtonSetting.apply(binding.playerParse, PlayerButtonSetting.PARSE,",
+                "PlayerButtonSetting.apply(binding.playerAdFeedback, PlayerButtonSetting.AD_FEEDBACK, inlineAdFeedback);",
+                "PlayerButtonSetting.apply(binding.playerQuality, PlayerButtonSetting.QUALITY, inlineQuality);",
+                // 融合模式悬浮图标按钮（上/下集、投屏、弹幕）按既有契约不随「播放器按钮」变，TmdbDetailActivityLayoutTest 已单独钉住。
+                "detailControlView(R.id.prev, View.class).setVisibility(!locked && hasPlayer && episodeCount >= 2 ? View.VISIBLE : View.GONE);",
+                "detailControlView(R.id.cast, View.class).setVisibility(!locked && hasInlineCast() ? View.VISIBLE : View.GONE);"
+        }, new String[]{});
+
+        assertTrue("mobile control sheet parser row must obey the hidden switch",
+                mobileSheet.contains("PlayerButtonSetting.isVisible(PlayerButtonSetting.PARSE)"));
+        assertTrue("mobile control sheet immersive-audio row must obey the hidden switch",
+                mobileSheet.contains("PlayerButtonSetting.isVisible(PlayerButtonSetting.IMMERSIVE_AUDIO)"));
+        assertTrue("mobile control sheet timer row must obey the hidden switch",
+                mobileSheet.contains("binding.timer.setVisibility(PlayerButtonSetting.isVisible(PlayerButtonSetting.TIMER)"));
+        assertTrue("leanback control sheet parser row must obey the hidden switch",
+                leanbackSheet.contains("PlayerButtonSetting.isVisible(PlayerButtonSetting.PARSE)"));
+        assertFalse("leanback control sheet must gate immersive audio by the hidden switch, not by its own feature state alone",
+                leanbackSheet.contains("boolean visible = activity instanceof Listener listener && listener.isControlAudioContent();\n        binding.immersiveAudio.setVisibility("));
+        assertTrue("the sheet fullscreen row may only be removed by the user's own choice",
+                leanbackSheet.contains("PlayerButtonSetting.apply(binding.fullscreen, PlayerButtonSetting.FULLSCREEN, true);"));
+        assertFalse("the sheet must not copy the control bar's fullscreen display rule into its own row",
+                leanbackSheet.contains("binding.fullscreen.setVisibility(parent.control.action.fullscreen.getVisibility());"));
+    }
+
+    private static void assertUsesSharedSwitch(String label, String source, String[] required, String[] forbidden) {
+        for (String snippet : required) {
+            assertTrue(label + " must route catalog-managed visibility through the shared judge: " + snippet,
+                    source.contains(snippet));
+        }
+        for (String snippet : forbidden) {
+            assertFalse(label + " must not write visibility directly, bypassing the hidden switch: " + snippet,
+                    source.contains(snippet));
+        }
+    }
+
     private static String readLeanbackJava(String... parts) throws Exception {
         return read(Path.of("src", "leanback", "java"), Path.of("app", "src", "leanback", "java"), parts);
     }
@@ -337,6 +496,14 @@ public class PlayerPlaybackRegressionSourceTest {
         return read(Path.of("src", "mobile", "java"), Path.of("app", "src", "mobile", "java"), parts);
     }
 
+    /**
+     * 读取源文件并把行尾统一成 LF。
+     *
+     * <p>仓库开了 {@code core.autocrlf}，Windows 工作区里这些文件是 CRLF，而 Java 字符串字面量里的
+     * {@code "\n"} 是单个 LF。不归一化的话，任何跨行的 {@code contains()} 断言都永远为假——
+     * 要么让整个用例恒失败，要么（当它被 {@code &&} 串在别的真断言后面时）让本该生效的回归锁恒假。
+     * 同包的 {@code SiteDialogLayoutTest} / {@code TmdbDetailActivityLayoutTest} 用的是同一套写法。
+     */
     private static String read(Path moduleRoot, Path workspaceRoot, String... parts) throws Exception {
         Path path = moduleRoot;
         for (String part : parts) path = path.resolve(part);
@@ -344,6 +511,6 @@ public class PlayerPlaybackRegressionSourceTest {
             path = workspaceRoot;
             for (String part : parts) path = path.resolve(part);
         }
-        return Files.readString(path, StandardCharsets.UTF_8);
+        return Files.readString(path, StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
 }

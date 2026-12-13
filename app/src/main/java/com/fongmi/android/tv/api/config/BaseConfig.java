@@ -51,6 +51,17 @@ abstract class BaseConfig {
     protected void onLoadSuccess() {
     }
 
+    private static volatile boolean originPrivateLoad;
+
+    /** 仅原源 worker：禁主 Server、禁失败切换、禁主进程事件。 */
+    public static void setOriginPrivateLoad(boolean enabled) {
+        originPrivateLoad = enabled;
+    }
+
+    public static boolean isOriginPrivateLoad() {
+        return originPrivateLoad;
+    }
+
     public void ensureLoaded() {
         try {
             if (isLoaded()) return;
@@ -59,7 +70,7 @@ abstract class BaseConfig {
                 if (isLoaded()) return;
                 beforeLoad();
                 if (config == null) config = defaultConfig();
-                Server.get().start();
+                if (!originPrivateLoad) Server.get().start();
                 load(config);
                 onLoadSuccess();
             }
@@ -112,23 +123,27 @@ abstract class BaseConfig {
     protected void loadConfig(int id, Config config, Callback callback) {
         try {
             BaseLoader.get().awaitClear();
-            Server.get().start();
+            if (!originPrivateLoad) Server.get().start();
             OkHttp.cancel(getTag());
             load(config);
             if (taskId.get() != id) return;
             if (config.equals(this.config)) config.update();
             onLoadSuccess();
-            App.post(() -> Notify.show(config.getNotice()));
+            if (!originPrivateLoad) App.post(() -> Notify.show(config.getNotice()));
             App.post(callback::success);
         } catch (Throwable e) {
             e.printStackTrace();
             if (isCanceled(e)) return;
             if (taskId.get() != id) return;
-            if (TextUtils.isEmpty(config.getUrl())) App.post(() -> callback.error(""));
+            // 没有配置地址不是"加载失败"：没有地址可请求，也没有失败原因，重试永远不会成功。
+            // 改动前这里发 error("")，错误态便渲染成「内容源加载失败 + 重试」——重置应用、
+            // 重装或恢复出厂后首次启动就是这个状态，用户被一个不存在的故障卡住。宿主应把
+            // noConfig 渲染成空态并给出「添加接口」这种可执行的主动作。
+            if (TextUtils.isEmpty(config.getUrl())) App.post(callback::noConfig);
             else if (this instanceof VodConfig) ((VodConfig) this).onConfigFailure(config, callback, e);
             else App.post(() -> callback.error(Notify.getError(R.string.error_config_get, e)));
         } finally {
-            if (taskId.get() == id) postEvent();
+            if (taskId.get() == id && !originPrivateLoad) postEvent();
         }
     }
 

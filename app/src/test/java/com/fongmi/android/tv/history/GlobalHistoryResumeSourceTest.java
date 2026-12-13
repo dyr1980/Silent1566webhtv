@@ -12,6 +12,25 @@ import static org.junit.Assert.assertTrue;
 public class GlobalHistoryResumeSourceTest {
 
     @Test
+    public void stageOneCrossConfigOriginRoutePrecedesTheExistingCurrentMatcher() throws Exception {
+        String source = read("app/src/main/java/com/fongmi/android/tv/ui/activity/HistoryResumeCoordinator.java");
+        int start = source.indexOf("public static void open(Activity activity, History history)");
+        int end = source.indexOf("public static void fallbackToCurrent", start);
+        assertTrue("shared history entry must retain its explicit original record", start >= 0 && end > start);
+        String open = source.substring(start, end);
+        int origin = open.indexOf("routeOriginHistory(activity, history)");
+        int fallback = open.lastIndexOf("fallbackToCurrent(activity, history)");
+        assertFalse("the origin route must not be gated by the system version; only parsing that needs WebView is",
+                open.contains("android.os.Build.VERSION.SDK_INT < 28"));
+        assertFalse("older systems must not silently degrade to current-source matching", open.contains("保留原有当前源匹配策略"));
+        assertTrue("supported-platform original source attempt precedes business-failure matching", origin >= 0 && fallback > origin);
+        assertTrue("launching original playback returns before current matching", open.substring(origin, fallback).contains("return;"));
+        assertFalse("the coordinator must not temporarily switch the current config", open.contains("VodConfig.selectConfig("));
+        assertFalse(open.contains("VodConfig.load("));
+        assertFalse("no direct search may run before the origin attempt", open.contains("HistorySourceResolver.resolveAuto("));
+    }
+
+    @Test
     public void allNativeHistoryEntriesUseTheSharedCoordinator() throws Exception {
         assertContains("app/src/mobile/java/com/fongmi/android/tv/ui/activity/HistoryActivity.java", "HistoryResumeCoordinator.open(this, item)");
         assertContains("app/src/leanback/java/com/fongmi/android/tv/ui/activity/HistoryActivity.java", "HistoryResumeCoordinator.open(this, item)");
@@ -191,7 +210,7 @@ public class GlobalHistoryResumeSourceTest {
 
         assertTrue(resolver.contains("SiteApi.searchContent(site, history.getVodName(), false, \"1\")"));
         assertTrue(coordinator.contains("ProgressBar"));
-        assertTrue(coordinator.contains("R.style.Theme_WebHTV_LightDialog"));
+        assertTrue(coordinator.contains("R.style.Theme_WebHTV_Dialog"));
         assertTrue(coordinator.contains("setCancelable(false)"));
         assertTrue(coordinator.contains("dismiss(loading)"));
         assertFalse(coordinator.contains("Notify.show(R.string.history_source_searching)"));
@@ -318,7 +337,7 @@ public class GlobalHistoryResumeSourceTest {
         int end = source.indexOf("private static History findPlaybackByTmdb", start);
         String method = source.substring(start, end);
 
-        assertTrue(method.contains("return copyForPlaybackKey(history, key, flags, history);"));
+        assertTrue(method.contains("History own = findPlaybackCandidate(key, Collections.singletonList(history), flags, expectedSeason);"));
         assertFalse(method.contains("if (isSeasonEligible(history, key, expectedSeason)) return history;"));
     }
 
@@ -351,8 +370,17 @@ public class GlobalHistoryResumeSourceTest {
             int end = source.indexOf("private void enrichHistoryMeta", start);
             String method = source.substring(start, end);
 
-            assertTrue(method.contains("mHistory.setVodName(item.getName())"));
+            assertTrue(method.contains("mHistory.setVodName(historyVodName(item))"));
             assertTrue(method.contains("mHistory.setVodPic(getInitialArtwork(item))"));
+            // 推送片名的兜底写在 historyVodName 里，断言必须切到该方法体内：整文件搜索会命中
+            // 别处同名字符串（含注释），helper 被删掉或改空也照样通过。
+            int helper = source.indexOf("private String historyVodName(Vod item)");
+            assertTrue("historyVodName must exist", helper > 0);
+            int helperEnd = source.indexOf("private History createHistory(Vod item)", helper);
+            assertTrue("historyVodName must be followed by createHistory", helperEnd > helper);
+            String body = source.substring(helper, helperEnd);
+            assertTrue(body.contains("PushParser.fromId(getId())"));
+            assertTrue(body.contains("TmdbMatchPolicy.shouldAutoMatchPushTitle(intentName)"));
         }
     }
 

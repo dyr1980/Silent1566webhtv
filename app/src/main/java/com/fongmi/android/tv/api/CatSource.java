@@ -40,6 +40,7 @@ public class CatSource {
      * 把 bundle 跑起来，返回本机可读的配置地址。阻塞到服务就绪——调用方本身在后台线程。
      */
     public static String serve(String url) throws Exception {
+        if (com.fongmi.android.tv.playback.origin.OriginSessionBootstrap.isWorker()) return serveOrigin(url);
         java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.atomic.AtomicReference<String> error = new java.util.concurrent.atomic.AtomicReference<>();
         NodeRuntime.start(App.get(), url, new NodeRuntime.Callback() {
@@ -59,11 +60,45 @@ public class CatSource {
                 latch.countDown();
             }
         });
-        if (!latch.await(60, TimeUnit.SECONDS)) {
+        if (!latch.await(NodeRuntime.START_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
             throw new Exception("猫源启动超时");
         }
         if (error.get() != null) throw new Exception("猫源启动失败: " + error.get());
         return NodeRuntime.configUrl();
+    }
+
+    /**
+     * 只复用已经在服务的同一个 bundle，<b>绝不为桥接请求换源</b>。
+     *
+     * <p>{@link #serve} 走 {@link NodeRuntime#start}：bundle 不同就先杀掉正在服务的子进程再起新的，
+     * 而服务的是全局单例。桥接要解析的是另一个非激活配置，换源会把激活配置的全部请求打到这个
+     * 新 bundle 上，并且当前线程还要阻塞到新 bundle 就绪（最长 {@link NodeRuntime#START_TIMEOUT_MS}，
+     * 局域网可达即等于一个 DoS）。因此地址与当前服务的 bundle 不同时直接失败，由调用方转成错误响应。
+     *
+     * @throws IllegalStateException 当前服务的是别的 bundle，或根本没有 bundle 在服务
+     */
+    public static String reuse(String url) {
+        if (com.fongmi.android.tv.playback.origin.OriginSessionBootstrap.isWorker()) {
+            if (!NodeRuntime.isServing(url)) throw new IllegalStateException("ISOLATION_ERROR: original bundle has no live Node lease");
+            return NodeRuntime.configUrl();
+        }
+        if (!NodeRuntime.isServing(url)) throw new IllegalStateException("该配置的猫源需要另起 node 运行时，为避免打断当前激活配置已拒绝解析");
+        return NodeRuntime.configUrl();
+    }
+
+    private static String serveOrigin(String url) throws Exception {
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<String> ready = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> error = new java.util.concurrent.atomic.AtomicReference<>();
+        NodeRuntime.startOrigin(url, new NodeRuntime.Callback() {
+            @Override public void onProgress(String text) { SpiderDebug.log("origin-node", "%s", text); }
+            @Override public void onReady(String baseUrl) { ready.set(baseUrl); latch.countDown(); }
+            @Override public void onError(String text) { error.set(text); latch.countDown(); }
+        });
+        if (!latch.await(NodeRuntime.START_TIMEOUT_MS, TimeUnit.MILLISECONDS)) throw new IllegalStateException("ISOLATION_ERROR: origin Node timeout");
+        if (error.get() != null) throw new IllegalStateException(error.get());
+        if (ready.get() == null || !NodeRuntime.isServing(url)) throw new IllegalStateException("WORKER_DIED: origin Node not ready");
+        return ready.get() + "/config";
     }
 
     /** 本机跑的 bundle 按媒体类型分组，点播站点在这个键下面。 */

@@ -52,6 +52,8 @@ import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.setting.LiveSetting;
 import com.fongmi.android.tv.setting.Setting;
+import com.fongmi.android.tv.theme.LiveListScrim;
+import com.fongmi.android.tv.theme.PlaybackMenuScrim;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.ui.adapter.ChannelAdapter;
 import com.fongmi.android.tv.ui.adapter.EpgDataAdapter;
@@ -71,6 +73,7 @@ import com.fongmi.android.tv.ui.dialog.TrackDialog;
 import com.fongmi.android.tv.utils.Clock;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.KeyUtil;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Traffic;
 
@@ -78,8 +81,10 @@ import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnClickListener, ChannelAdapter.OnClickListener, EpgDataAdapter.OnClickListener, CustomKeyDownLive.Listener, CustomLiveListView.Callback, TrackDialog.Listener, PassListener, ConfigListener, LiveListener {
 
@@ -104,6 +109,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private LiveViewModel mViewModel;
     private PlayerOsdController mOsd;
     private List<Group> mHides;
+    private Map<String, View> mActionButtons; // 融合原作者：播放器按钮管理
     private String mPlaybackKey;
     private String mPendingReloadUrl;
     private String mPendingReloadMsg;
@@ -122,6 +128,9 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private boolean playbackCatchup;
     private int count;
     private boolean mFailedThisSession;
+    // 融合原作者：防死循环换线保护变量
+    private int mLineFallbackAnchor = -1;
+    private boolean mLineFallbackExhausted;
 
     public static void start(Context context) {
         context.startActivity(new Intent(context, LiveActivity.class).putExtra("empty", LiveConfig.isEmpty()));
@@ -187,6 +196,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     protected void initView(Bundle savedInstanceState) {
         super.initView(savedInstanceState);
         applyPlaybackOverlay();
+        applyLiveListScrim(); // 融合原作者：列表背景遮罩
         mClock = Clock.create(mBinding.widget.clock);
         mKeyDown = CustomKeyDownLive.create(this);
         mObserveEpg = this::setEpg;
@@ -195,7 +205,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mR0 = this::setSelected;
         mR1 = this::hideControl;
         mR2 = this::setTraffic;
-        mBufferingTimeout = this::startFlow;
+        mBufferingTimeout = this::onBufferingTimeout; // 融合原作者：使用更完善的缓冲超时处理
         mR3 = this::hideInfo;
         mR4 = this::hideUI;
         mEndRetry = this::checkNext;
@@ -213,6 +223,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         }, 14f);
         setVideoView();
         setViewModel();
+        setupActionButtons(); // 融合原作者：播放器按钮配置
     }
 
     @Override
@@ -266,6 +277,37 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mBinding.epgData.setAdapter(mEpgDataAdapter = new EpgDataAdapter(this));
     }
 
+    /**
+     * 融合原作者：直播动作栏登记点播同名的播放器按钮
+     */
+    private void setupActionButtons() {
+        mActionButtons = new HashMap<>();
+        addActionButton(PlayerButtonSetting.PLAYER, mBinding.control.action.player);
+        addActionButton(PlayerButtonSetting.DECODE, mBinding.control.action.decode);
+        addActionButton(PlayerButtonSetting.PLAY_PARAMS, mBinding.control.action.playParams);
+        addActionButton(PlayerButtonSetting.SPEED, mBinding.control.action.speed);
+        addActionButton(PlayerButtonSetting.SCALE, mBinding.control.action.scale);
+        addActionButton(PlayerButtonSetting.CHANGE, mBinding.control.action.change);
+        addActionButton(PlayerButtonSetting.TEXT, mBinding.control.action.text);
+        addActionButton(PlayerButtonSetting.AUDIO, mBinding.control.action.audio);
+        addActionButton(PlayerButtonSetting.VIDEO, mBinding.control.action.video);
+        PlayerButtonSetting.applyOrder(mBinding.control.action.container, mActionButtons);
+    }
+
+    private void addActionButton(String id, View view) {
+        mActionButtons.put(id, view);
+    }
+
+    private void applyActionButtonVisibility() {
+        if (mActionButtons == null) return;
+        mBinding.control.action.player.setVisibility(View.VISIBLE);
+        mBinding.control.action.decode.setVisibility(View.VISIBLE);
+        mBinding.control.action.playParams.setVisibility(View.VISIBLE);
+        mBinding.control.action.scale.setVisibility(View.VISIBLE);
+        mBinding.control.action.change.setVisibility(View.VISIBLE);
+        PlayerButtonSetting.applyVisibility(mActionButtons);
+    }
+
     private void setVideoView() {
         setScale(LiveSetting.getScale());
         findViewById(R.id.timeBar).setNextFocusUpId(R.id.config);
@@ -275,7 +317,14 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void applyPlaybackOverlay() {
-        mBinding.control.getRoot().setBackgroundResource(Setting.isPlaybackOverlayEnabled() ? R.drawable.shape_controller_scrim : R.color.transparent);
+        // 融合原作者：高级动态主题遮罩
+        if (Setting.isPlaybackOverlayEnabled()) mBinding.control.getRoot().setBackground(PlaybackMenuScrim.create(this));
+        else mBinding.control.getRoot().setBackgroundResource(R.color.transparent);
+    }
+
+    private void applyLiveListScrim() {
+        // 融合原作者：直播列表背景遮罩
+        mBinding.recycler.setBackground(LiveListScrim.create(this));
     }
 
     private void setDecode() {
@@ -323,13 +372,23 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void getLive() {
-        mViewModel.parse(getHome());
+        Live live = getHome();
+        setSource(live); // 融合原作者：控制栏显示当前直播源名称
+        mViewModel.parse(live);
         showProgress();
+    }
+
+    private void setSource(Live live) {
+        String name = live == null ? "" : live.getDisplayName();
+        boolean named = !name.isEmpty();
+        String label = named ? name : getString(R.string.live_control_source);
+        mBinding.control.action.source.setText(label);
+        mBinding.control.action.source.setContentDescription(named ? getString(R.string.live_control_source_named, name) : null);
     }
 
     private void renderLive(Live live) {
         if (live == null || live.getGroups().isEmpty()) {
-            if (LiveSetting.isSourceFallback()) startFlow();
+            if (LiveSetting.isSourceFallback()) startSourceFallback();
             return;
         }
         mViewModel.parseXml(live);
@@ -346,7 +405,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     private void setWidth(Live live) {
         int padding = ResUtil.dp2px(52);
-        if (live.getWidth() == 0) for (Group item : live.getGroups()) live.setWidth(Math.max(live.getWidth(), ResUtil.getTextWidth(item.getName(), 16)));
+        if (live.getWidth() == 0) for (Group item : live.getGroups()) live.setWidth(Math.max(live.getWidth(), ResUtil.getTextWidth(item.getDisplayName(), 16)));
         int width = live.getWidth() == 0 ? 0 : Math.min(live.getWidth() + padding, ResUtil.getScreenWidth() / 4);
         setWidth(mBinding.group, width);
     }
@@ -482,7 +541,6 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void onOsd() {
-        // 已修复：恢复为 this（LiveActivity 本身就是 FragmentActivity）
         PlayerOsdDialog.show(this, ResUtil.getStringArray(R.array.select_live_player_osd), PlayerSetting.getLiveDisplayChecked(), checked -> {
             PlayerSetting.putLiveDisplayChecked(checked);
             if (mOsd != null) {
@@ -522,6 +580,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void switchPlayerKernel(int type) {
+        cancelKeySeek();
         player().switchPlayer(type);
         setPlayerKernel();
         setDecode();
@@ -534,6 +593,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void onDecode() {
+        cancelKeySeek();
         player().toggleDecode();
         setDecode();
     }
@@ -546,6 +606,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void showUI() {
+        cancelKeySeek();
         if (isVisible(mBinding.recycler) || mGroupAdapter.getItemCount() == 0) return;
         mBinding.recycler.setVisibility(View.VISIBLE);
         setPosition();
@@ -588,7 +649,8 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     protected boolean onSourceHttpError(int statusCode, String msg) {
-        if (!LiveSetting.isSourceFallback()) return false;
+        // 融合原作者：HTTP 错误优先交给回退流程
+        if (!LiveSetting.isChange() && !LiveSetting.isSourceFallback()) return false;
         onError(msg);
         return true;
     }
@@ -599,12 +661,20 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         Track.delete(player().getKey());
         player().resetTrack();
         player().reset();
+        cancelKeySeek();
         player().stop();
         if (!mFailedThisSession) {
             mFailedThisSession = true;
             showError(msg);
             startFlow();
         }
+    }
+
+    /**
+     * 融合原作者：缓冲超时处理
+     */
+    private void onBufferingTimeout() {
+        if (!startFlow()) showError(ResUtil.getString(R.string.error_play_url));
     }
 
     @Override
@@ -617,12 +687,14 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mPendingReloadMsg = msg;
         player().resetTrack();
         player().reset();
+        cancelKeySeek();
         player().stop();
         fetch();
     }
 
     @Override
     protected void onReclaim() {
+        cancelKeySeek();
         Result result = mViewModel.url().getValue();
         if (result != null) start(result);
     }
@@ -638,6 +710,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
                 hideProgress();
                 player().reset();
                 mFailedThisSession = false;
+                resetLineFallback();
                 break;
             case Player.STATE_ENDED:
                 checkEnded();
@@ -649,6 +722,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     @Override
     protected void onPlayingChanged(boolean isPlaying) {
         if (isPlaying) App.removeCallbacks(mBufferingTimeout);
+        if (!isPlaying && isPaused()) cancelKeySeek();
         if (isPlaying || isPaused()) updatePlayControl(isPlaying);
     }
 
@@ -710,9 +784,11 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void showControl(View view) {
+        // 融合原作者：与 mobile 一致，唤出控制栏时重算轨道类按钮
+        if (service() != null) setTrackVisible();
+        cancelKeySeek();
         setPlayParamsState();
         mBinding.control.getRoot().setVisibility(View.VISIBLE);
-        // 控制栏显示时统一由 PlayerOsdController 显示标题、分辨率和时间，避免旧栏重影
         mBinding.widget.top.setVisibility(View.GONE);
         if (mOsd != null) mOsd.setControlsVisible(true);
         App.post(view::requestFocus, 25);
@@ -721,6 +797,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void hideControl() {
+        cancelKeySeek();
         mBinding.control.getRoot().setVisibility(View.GONE);
         mBinding.widget.top.setVisibility(View.GONE);
         if (mOsd != null) mOsd.setControlsVisible(false);
@@ -738,6 +815,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     private void setPlayParamsState() {
         mBinding.control.action.playParams.setSelected(mOsd != null && mOsd.isDiagnosticsVisible());
+        applyActionButtonVisibility(); // 融合原作者
     }
 
     private void hideCenter() {
@@ -778,6 +856,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     // =============================================================================
 
     private void onToggle() {
+        cancelKeySeek();
         if (isVisible(mBinding.control.getRoot())) hideControl();
         else if (isVisible(mBinding.recycler)) hideUI();
         else showUI();
@@ -871,6 +950,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private void setChannel(Channel item) {
         App.post(mR0, 100);
         mChannel = item;
+        resetLineFallback(); // 融合原作者
         setArtwork();
         showInfo();
     }
@@ -907,6 +987,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void fetch(EpgData item) {
+        cancelKeySeek();
         if (mChannel == null) return;
         App.removeCallbacks(mEndRetry);
         App.removeCallbacks(mBufferingTimeout);
@@ -919,6 +1000,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void fetch() {
+        cancelKeySeek();
         if (mChannel == null) return;
         App.removeCallbacks(mEndRetry);
         App.removeCallbacks(mBufferingTimeout);
@@ -932,6 +1014,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void start(Result result) {
+        cancelKeySeek();
         String realUrl = result.getRealUrl();
         if (isSameReloadUrl(realUrl)) {
             String msg = mPendingReloadMsg;
@@ -955,11 +1038,10 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void handleSameReloadUrl(String msg) {
-        if (mChannel != null && !mChannel.isOnly()) {
-            nextLine(true);
-        } else {
-            onError(msg);
-        }
+        // 融合原作者：同 URL 重载失败走自动换线保护
+        if (advanceLineForFallback()) return;
+        App.removeCallbacks(mBufferingTimeout);
+        showError(msg);
     }
 
     private void resetAdapter() {
@@ -1008,11 +1090,12 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     public void setLive(Live item) {
-        if (item.isSelected()) item.getGroups().clear();
         LiveConfig.get().setHome(item);
         player().reset();
         player().clear();
+        cancelKeySeek();
         player().stop();
+        resetLineFallback(); // 融合原作者
         resetAdapter();
         hideControl();
         getLive();
@@ -1060,6 +1143,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mBinding.control.action.audio.setVisibility(player().haveTrack(C.TRACK_TYPE_AUDIO) ? View.VISIBLE : View.GONE);
         mBinding.control.action.video.setVisibility(player().haveTrack(C.TRACK_TYPE_VIDEO) ? View.VISIBLE : View.GONE);
         mBinding.control.action.speed.setVisibility(player().isVod() ? View.VISIBLE : View.GONE);
+        applyActionButtonVisibility(); // 融合原作者
     }
 
     private MediaMetadata buildMetadata() {
@@ -1071,17 +1155,52 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         player().setMetadata(buildMetadata());
     }
 
-    private void startFlow() {
-        Live next = LiveSetting.isSourceFallback() ? LiveConfig.getNextHome() : null;
-        LiveSourceFallbackPolicy.Action action = LiveSourceFallbackPolicy.decide(
+    /**
+     * 融合原作者：线路播放失败的自动回退，只切线路不切源
+     */
+    private boolean startFlow() {
+        LiveSourceFallbackPolicy.Action action = LiveSourceFallbackPolicy.decideLineFailure(
                 LiveSetting.isChange(),
-                LiveSetting.isSourceFallback(),
                 mChannel != null,
-                mChannel == null || mChannel.isLast(),
-                mChannel == null || mChannel.isOnly(),
+                mChannel != null && !mChannel.isOnly());
+        return action == LiveSourceFallbackPolicy.Action.NEXT_LINE && advanceLineForFallback();
+    }
+
+    /**
+     * 融合原作者：直播接口失败时回退
+     */
+    private void startSourceFallback() {
+        Live next = LiveConfig.getNextHome();
+        LiveSourceFallbackPolicy.Action action = LiveSourceFallbackPolicy.decideSourceFailure(
+                LiveSetting.isSourceFallback(),
                 next != null);
-        if (action == LiveSourceFallbackPolicy.Action.NEXT_LINE) nextLine(true);
-        else if (action == LiveSourceFallbackPolicy.Action.NEXT_SOURCE) setLive(next);
+        if (action == LiveSourceFallbackPolicy.Action.NEXT_SOURCE) setLive(next);
+    }
+
+    /**
+     * 融合原作者：防死循环换线逻辑
+     */
+    private boolean advanceLineForFallback() {
+        if (isLineFallbackExhausted()) return false;
+        if (mChannel == null || mChannel.isOnly()) return false;
+        if (mLineFallbackAnchor < 0) mLineFallbackAnchor = mChannel.getIndex();
+        mChannel.switchLine(true);
+        if (mChannel.getIndex() == mLineFallbackAnchor) {
+            mLineFallbackExhausted = true;
+            return false;
+        }
+        showInfo();
+        fetch();
+        return true;
+    }
+
+    private boolean isLineFallbackExhausted() {
+        return mLineFallbackExhausted;
+    }
+
+    private void resetLineFallback() {
+        mLineFallbackAnchor = -1;
+        mLineFallbackExhausted = false;
     }
 
     private void prevChannel() {
@@ -1137,6 +1256,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     private void prevLine() {
         if (mChannel == null || mChannel.isOnly()) return;
+        resetLineFallback();
         mChannel.switchLine(false);
         showInfo();
         fetch();
@@ -1144,10 +1264,16 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     private void nextLine(boolean show) {
         if (mChannel == null || mChannel.isOnly()) return;
+        resetLineFallback();
         mChannel.switchLine(true);
         if (show) showInfo();
         else setInfo();
         fetch();
+    }
+
+    @Override
+    public void onSeekEnd(long time) {
+        seek(time);
     }
 
     private void seek(long time) {
@@ -1156,10 +1282,12 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void onPaused() {
+        cancelKeySeek();
         controller().pause();
     }
 
     private void onPlay() {
+        cancelKeySeek();
         controller().play();
     }
 
@@ -1172,12 +1300,12 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         // ==================== 修改点 6：返回键优先关闭列表 ====================
         if (event.getAction() == KeyEvent.ACTION_UP && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (isVisible(mBinding.recycler)) {
-                // 取消自动隐藏计时器（hideUI内部已包含removeCallbacks）
                 hideUI();
-                return true; // 消费事件，不退出Activity
+                return true;
             }
         }
         // ====================================================================
+        if (KeyUtil.isActionDown(event) && (!dispatch(true) || (!KeyUtil.isLeftKey(event) && !KeyUtil.isRightKey(event) && !KeyUtil.isBackKey(event)))) cancelKeySeek();
         if (isVisible(mBinding.control.getRoot())) setR1Callback();
         if (isVisible(mBinding.control.getRoot())) mFocus2 = getCurrentFocus();
         if (mKeyDown.hasEvent(event) && service() != null) mKeyDown.onKeyDown(event);
@@ -1201,9 +1329,31 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         setPosition(LiveConfig.get().findByChannelNumber(number, mGroupAdapter.unmodifiableList()));
     }
 
+    private void cancelKeySeek() {
+        if (mKeyDown != null) mKeyDown.cancelSeek();
+    }
+
+    @Override
+    public boolean canSeek() {
+        // 融合原作者：多重防崩溃判定
+        return playbackCatchup && service() != null && !isFinishing() && !isDestroyed() && !isPlaybackExiting() && !isRedirect() && isOwner() && !player().isLive()
+                && !player().isEmpty() && player().getDuration() > 0
+                && player().getPlayer().isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM);
+    }
+
+    @Override
+    public String getSeekSession() {
+        return service() == null ? com.fongmi.android.tv.player.PlaybackTrace.NONE : player().getPlaybackTraceId();
+    }
+
+    @Override
+    public void onSeekCancel() {
+        hideCenter();
+    }
+
     @Override
     public void onSeeking(long time) {
-        if (player().isLive()) return;
+        if (!canSeek()) return;
         mBinding.widget.center.setVisibility(View.VISIBLE);
         mBinding.widget.duration.setText(player().getDurationTime());
         mBinding.widget.position.setText(player().getPositionTime(time));
@@ -1225,14 +1375,12 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     public void onKeyLeft(long time) {
-        if (player().isLive()) prevLine();
-        else App.post(() -> seek(time), 250);
+        if (!playbackCatchup) prevLine();
     }
 
     @Override
     public void onKeyRight(long time) {
-        if (player().isLive()) nextLine(true);
-        else App.post(() -> seek(time), 250);
+        if (!playbackCatchup) nextLine(true);
     }
 
     @Override
@@ -1271,6 +1419,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     protected void onStop() {
+        cancelKeySeek();
         super.onStop();
         if (mOsd != null) mOsd.stop();
         if (PlayerSetting.isBackgroundOff()) mClock.stop();
@@ -1303,6 +1452,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     protected void onDestroy() {
+        cancelKeySeek();
         mClock.release();
         Source.get().exit();
         App.removeCallbacks(mR0, mR1, mR2, mR3, mR4);

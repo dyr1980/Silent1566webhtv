@@ -35,21 +35,12 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.Constant;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.SiteApi;
-import com.fongmi.android.tv.ad.audio.AdAudioRuleStore;
-import com.fongmi.android.tv.ad.audio.AdAudioDiagnostics;
-import com.fongmi.android.tv.ad.audio.AdAudioRuntimeController;
-import com.fongmi.android.tv.ad.audio.AdAudioSetting;
-import com.fongmi.android.tv.ad.audio.SpeechAdSetting;
-import com.fongmi.android.tv.ad.audio.AdSkipCoordinator;
-import com.fongmi.android.tv.ad.audio.AdSkipPolicyController;
-import com.fongmi.android.tv.ad.audio.PrioritizedAdAudioRuleSource;
-import com.fongmi.android.tv.ad.audio.ProbeRuleDownloader;
-import com.fongmi.android.tv.ad.audio.ProbeRuleStore;
 import com.fongmi.android.tv.bean.Danmaku;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.bean.Track;
 import com.fongmi.android.tv.impl.ParseCallback;
+import com.fongmi.android.tv.node.NodeRuntime;
 import com.fongmi.android.tv.player.codec.CodecCapabilityInspector;
 import com.fongmi.android.tv.player.engine.ExoPlayerEngine;
 import com.fongmi.android.tv.player.exo.ass.ExoAssSession;
@@ -64,13 +55,13 @@ import com.fongmi.android.tv.player.audio.PlaybackMediaSessionController;
 import com.fongmi.android.tv.player.audio.PlaybackMediaSignalHub;
 import com.fongmi.android.tv.player.cache.PlaybackDiskBufferStore;
 import com.fongmi.android.tv.player.exo.TrackUtil;
-import com.fongmi.android.tv.player.exo.ExoBufferingStallWatchdog;
 import com.fongmi.android.tv.player.exo.ExoDecoderResourceRecoveryLimiter;
 import com.fongmi.android.tv.player.exo.ExoNetworkGuardBufferPolicy;
 import com.fongmi.android.tv.player.exo.ExoNetworkGuardController;
 import com.fongmi.android.tv.player.exo.ExoNetworkGuardEligibility;
 import com.fongmi.android.tv.player.exo.ExoRtspLiveLagController;
 import com.fongmi.android.tv.player.exo.ExoRtspLiveLagPolicy;
+import com.fongmi.android.tv.player.exo.ExoUtil;
 import com.fongmi.android.tv.player.exo.ForwardBufferTrend;
 import com.fongmi.android.tv.player.exo.PlaybackAnalyticsListener;
 import com.fongmi.android.tv.player.ijk.IjkBufferController;
@@ -132,7 +123,6 @@ import com.fongmi.android.tv.setting.PlaybackPerformanceSetting;
 import com.fongmi.android.tv.setting.PlaybackProfileAbSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.subtitle.RealtimeSubtitleController;
-import com.fongmi.android.tv.subtitle.RealtimeSubtitleSpeechRecognitionFactory;
 import com.fongmi.android.tv.utils.LocalProxyDebug;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
@@ -152,6 +142,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -176,6 +168,11 @@ public class PlayerManager implements ParseCallback {
     private static final long EXO_DV7_FIRST_FRAME_FALLBACK_DELAY_MS = 1200;
     private static final long MPV_AUTO_OUTPUT_PROBE_INTERVAL_MS = 250;
     private static final int LOCAL_PROXY_MAX_RETRY = 2;
+    /** 直播合并源会整段返回空体/400：取不到流时重试本项远比重试换内核有效。 */
+    private static final int TRANSIENT_SOURCE_MAX_RETRY = 6;
+    /** 点播失败要尽快暴露给换源/换线路径，只给两次短重试，避免死链让用户等十几秒。 */
+    private static final int TRANSIENT_SOURCE_VOD_MAX_RETRY = 2;
+    private static final long[] TRANSIENT_SOURCE_RETRY_DELAYS_MS = {600, 1200, 2000, 3000, 3000, 3000};
     // 以内核常量为下标，长度随顺序表推导，避免新增内核时标记表长度漏改。
     private static final int PLAYER_COUNT = PlayerSetting.kernelIndexSize();
     private static final int MPV_AUTO_OUTPUT_PROBE_MAX_ATTEMPTS = 20;
@@ -183,16 +180,6 @@ public class PlayerManager implements ParseCallback {
     private static final long DANMAKU_FORCE_RELOAD_DEBOUNCE_MS = 10000;
     private static final long LIVE_DANMAKU_METRICS_INTERVAL_MS = 15000L;
     private static final long PLAYBACK_TELEMETRY_INTERVAL_MS = 5000L;
-    /**
-     * Rebuilding the audio pipeline restarts the player, so it must never be driven in a
-     * loop by the periodic refresh. Some configurations (audio passthrough, compressed
-     * output) can hold an AD_AUDIO capture lease that the PCM tap will never satisfy.
-     * One attempt covers the normal recovery; the second is slack. Once the budget is
-     * spent the lease is deliberately left in place: no PCM flows without a bound pipeline
-     * gate, and it also stops the realtime-subtitle path from rebuilding on its own.
-     * Only ever touched from the main thread ({@link App#post} plus the UI call sites).
-     */
-    private static final int MAX_AD_AUDIO_PIPELINE_REBUILDS = 2;
     private static final long MPV_FRAME_TIMING_LOG_INTERVAL_MS = 5000L;
     private static final long DISK_RANGE_GAP_TOLERANCE_MS = 2000L;
     private static final long BUFFERING_STALL_POLL_INTERVAL_MS = 1000L;
@@ -206,16 +193,13 @@ public class PlayerManager implements ParseCallback {
     private final Runnable liveDanmakuMetricsRunnable;
     private final Runnable networkProtectionRunnable;
     private final Runnable playbackTelemetryRunnable;
-    private final ExoBufferingStallWatchdog bufferingStallWatchdog =
-            new ExoBufferingStallWatchdog();
+    private final BufferingStallWatchdog bufferingStallWatchdog =
+            new BufferingStallWatchdog();
     private final Callback callback;
     private final PlaybackMediaSignalHub mediaSignals = new PlaybackMediaSignalHub(8);
     private final PlaybackMediaClock mediaClock = new PlaybackMediaClock(500L);
     private final PlaybackMediaSessionController mediaSession =
             new PlaybackMediaSessionController(mediaSignals, mediaClock);
-    private final AdAudioRuntimeController adAudioRuntime;
-    private final AdAudioRuntimeController.SpeechAdPlaybackHealth speechAdPlaybackHealth =
-            new AdAudioRuntimeController.SpeechAdPlaybackHealth();
     private final DynamicLutEffect dynamicLutEffect;
     private final AudioManager.OnAudioFocusChangeListener audioFocusChangeListener;
     private final BroadcastReceiver noisyReceiver;
@@ -262,6 +246,7 @@ public class PlayerManager implements ParseCallback {
     private PlaySpec spec;
     private ProxyStreamRegistration multiThreadProxyRegistration;
     private Player player;
+    private LongSupplier durationFallback;
     private TrackSelectionParameters realtimeSubtitleTrackSelection;
     private String currentDanmakuUrl;
     private String currentDanmakuKey;
@@ -311,6 +296,7 @@ public class PlayerManager implements ParseCallback {
     private boolean lutWarmupRefreshRequested;
     private boolean lutWarmupReloadPreviewPending;
     private boolean hardDecodeSwitchRetryArmed;
+    private boolean softDecodeFallbackAttempted;
     private boolean lutAllowed = true;
     private boolean manualPlayerSwitchPending;
     private boolean mpvAutoOutputEvaluated;
@@ -318,6 +304,11 @@ public class PlayerManager implements ParseCallback {
     private boolean mpvAutoOutputEvaluationScheduled;
     private boolean mpvAutoOutputProbeGaveUp;
     private boolean mpvExplicitSubtitlePreference;
+    private Sub pendingSubtitleApply;
+    private boolean pendingSubtitleSelectionIssued;
+    private Consumer<Boolean> subtitleApplyListener;
+    /** 主线程观察到的最近一次已知总时长；未知或直播时为 0。 */
+    private volatile long lastKnownDurationMs;
     private boolean mpvAutoGpuPinnedForSession;
     private boolean mpvAutoVulkanPinnedForItem;
     private boolean mpvAutoVulkanDisabledForItem;
@@ -334,7 +325,7 @@ public class PlayerManager implements ParseCallback {
     private int playerType;
     private int retry;
     private int localProxyRetry;
-    private int adAudioPipelineRebuilds;
+    private int transientSourceRetry;
     private int prepareSeq;
     private int lutApplySeq;
     private long parseHealthStartedAt;
@@ -343,6 +334,8 @@ public class PlayerManager implements ParseCallback {
     private int mpvOutputEvaluationSeq;
     private int mpvAutoOutputProbeAttempts;
     private float userPlaybackSpeed = 1f;
+    /** Guards the one speed-change audio rebuild; {@link #rebuildAudioPipeline()} re-applies speed. */
+    private boolean speedChangeAudioRebuildInProgress;
     private float networkProtectionSpeed = 1f;
     private float networkProtectionSupportedSpeed = 1f;
     private long networkProtectionMediaBitrate;
@@ -418,22 +411,15 @@ public class PlayerManager implements ParseCallback {
         this.playerType = PlayerSetting.getActivePlayer();
         PlayerSetting.putActivePlayer(this.playerType);
         this.playerFallbackTried = new boolean[PLAYER_COUNT];
-        this.adAudioRuntime = new AdAudioRuntimeController(
-                mediaSignals, mediaClock,
-                new PrioritizedAdAudioRuleSource(AdAudioRuleStore.get(), ProbeRuleStore.get()),
-                new AdAudioPlaybackPort(),
-                new RealtimeSubtitleSpeechRecognitionFactory());
-        configureAdAudioRuntime();
-        ProbeRuleDownloader.refreshIfDue();
         mediaSession.begin(0L);
         this.engine = buildEngine(playerType, PlayerEngine.HARD);
         this.player = engine.getPlayer();
     }
 
     public void release() {
+        resetKnownDuration();
         mediaSession.beforeRelease();
         PlayerSetting.clearActivePlayer();
-        adAudioRuntime.close();
         prepareSeq++;
         exoSpeedRestoreState.clear();
         lutApplySeq++;
@@ -458,6 +444,7 @@ public class PlayerManager implements ParseCallback {
         danmakuController = null;
         endPlaybackTelemetrySession("release");
         clearPlaybackAutoContext();
+        clearPendingSubtitleApply();
         ijkRuntimeTemporaryFallback = false;
         ijkRuntimeManualOverride = false;
         pendingIjkRuntimeFallbackReparse = false;
@@ -740,10 +727,15 @@ public class PlayerManager implements ParseCallback {
         return getVideoWidth() > getVideoHeight();
     }
 
+    /**
+     * 引擎尚未就绪（{@code engine == null}）时本方法与 {@code isVod()} 同为 {@code false}，
+     * 是这个门面上唯一残留的第三态窗口；本轮只记录，不改其语义。
+     */
     public boolean isLive() {
         return engine != null && engine.isLive();
     }
 
+    /** 与 {@code isLive()} 互补；引擎尚未就绪时两者同为 {@code false}，详见 {@code isLive()}。 */
     public boolean isVod() {
         return engine != null && engine.isVod();
     }
@@ -786,49 +778,6 @@ public class PlayerManager implements ParseCallback {
 
     public PlaybackMediaClock mediaClock() {
         return mediaClock;
-    }
-
-    public void bindAdAudioUi(AdSkipCoordinator.UiPort ui) {
-        if (isReleased()) return;
-        configureAdAudioRuntime();
-        adAudioRuntime.bindUi(ui);
-        refreshAdAudioRuntime();
-    }
-
-    public void unbindAdAudioUi() {
-        adAudioRuntime.unbindUi();
-    }
-
-    public void reloadAdAudioRules() {
-        reloadAdAudioSettings();
-    }
-
-    public void reloadAdAudioSettings() {
-        if (isReleased()) return;
-        configureAdAudioRuntime();
-        refreshAdAudioRuntime();
-    }
-
-    public void setAdAudioAutoSkipEnabled(boolean enabled) {
-        if (isReleased()) return;
-        AdAudioSetting.setAutoSkipEnabled(enabled);
-        reloadAdAudioSettings();
-    }
-
-    public boolean isAdAudioAutoSkipEnabled() {
-        return AdAudioSetting.isAutoSkipEnabled();
-    }
-
-    public AdAudioDiagnostics.Snapshot adAudioDiagnostics() {
-        return adAudioRuntime.diagnostics();
-    }
-
-    private void configureAdAudioRuntime() {
-        adAudioRuntime.setSkipMode(AdAudioSetting.isAutoSkipEnabled()
-                ? AdSkipPolicyController.Mode.AUTO
-                : AdSkipPolicyController.Mode.PROMPT);
-        adAudioRuntime.setSpeechConfig(SpeechAdSetting.snapshot());
-        adAudioRuntime.start(AdAudioSetting.isEnabled());
     }
 
     public long getBufferedDuration() {
@@ -1110,6 +1059,51 @@ public class PlayerManager implements ParseCallback {
         return type >= 0 && type < items.length ? items[type] : items[PlayerSetting.EXO];
     }
 
+    /**
+     * 唯一的内核/软硬解切换原因日志。
+     *
+     * <p>以前每个切换点各自打印，字段与措辞都不一致（`fallback player from=… to=…`、
+     * `switch player type=…`、`switch decode decode=…`），无法回答“这次到底是为什么换的”。
+     * 现在所有路径都经过这里，统一输出：
+     * <ul>
+     *   <li>{@code kind=kernel|decode|none} 区分换内核、换软硬解，以及两者都没变
+     *       （{@code none}：调用方只是想记一条原因，实际切换参数与当前一致）；</li>
+     *   <li>{@code cause=} 机器可读原因（见各调用点）；</li>
+     *   <li>{@code chosen=} 本次切换是否由用户选定（仅归因，与会话内核无关——会话内核
+     *       一律跟随实际引擎，自动回退也写），因此用户手动换软硬解时它同样是 {@code false}；</li>
+     *   <li>{@code from/to} 同时给出内核名与软硬解，避免只看到其中一个维度。</li>
+     * </ul>
+     *
+     * <p>{@code position} 由调用方在切换前读好再传进来，而不是在方法内部读：多数调用点
+     * 位于引擎 {@code release()} 之后，此时再读只能拿到已释放播放器的状态。
+     */
+    private void logSwitchCause(String kind, String cause, int fromType, int toType,
+                                int fromDecode, int toDecode, boolean chosen, long positionMs) {
+        PlaybackTrace.log("switch-cause", playbackTrace.current(),
+                "kind=%s cause=%s chosen=%s from=%s/%s to=%s/%s position=%d",
+                kind, cause, chosen,
+                getPlayerText(fromType), decodeText(fromDecode),
+                getPlayerText(toType), decodeText(toDecode),
+                Math.max(0, positionMs));
+    }
+
+    /**
+     * 切换原因日志的 kind 由实际变化推导，不由调用方声明：内核变了就是 kernel，
+     * 内核没变而软硬解变了就是 decode。这样 {@code fallbackDecode()} 这种“同一个内核、
+     * 只换软硬解”的路径不会被误报成换内核。
+     */
+    private void logSwitchCause(String cause, int fromType, int toType,
+                                int fromDecode, int toDecode, boolean chosen, long positionMs) {
+        String kind = fromType != toType ? "kernel" : fromDecode != toDecode ? "decode" : "none";
+        logSwitchCause(kind, cause, fromType, toType, fromDecode, toDecode, chosen, positionMs);
+    }
+
+    private static String decodeText(int decode) {
+        if (decode == PlayerEngine.HARD) return "hard";
+        if (decode == PlayerEngine.SOFT) return "soft";
+        return "unknown";
+    }
+
     private Format getSelectedFormat(int type) {
         return getSelectedFormat(getCurrentTracks(), type);
     }
@@ -1151,6 +1145,15 @@ public class PlayerManager implements ParseCallback {
         return false;
     }
 
+    private static boolean hasHandledTrack(Tracks tracks, int type) {
+        if (tracks == null || tracks.isEmpty()) return false;
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() != type) continue;
+            for (int i = 0; i < group.length; i++) if (group.getTrackSupport(i) == C.FORMAT_HANDLED) return true;
+        }
+        return false;
+    }
+
     private static Sub firstSubtitleSub(List<Sub> subs) {
         if (subs == null) return null;
         for (Sub sub : subs) if (sub != null && !TextUtils.isEmpty(sub.getUrl())) return sub;
@@ -1161,8 +1164,9 @@ public class PlayerManager implements ParseCallback {
         return TextUtils.isEmpty(format.sampleMimeType) || TextUtils.isEmpty(sub.getFormat()) || TextUtils.equals(format.sampleMimeType, sub.getFormat());
     }
 
+    /** Media3 把轨道语言标签规范成小写 BCP-47，与字幕里的写法大小写不敏感地比较。 */
     private static boolean languageMatches(Sub sub, Format format) {
-        return TextUtils.isEmpty(format.language) || TextUtils.isEmpty(sub.getLang()) || TextUtils.equals(format.language, sub.getLang());
+        return TextUtils.isEmpty(format.language) || TextUtils.isEmpty(sub.getLang()) || format.language.equalsIgnoreCase(sub.getLang());
     }
 
     private static void append(StringBuilder builder, String name, String value) {
@@ -1208,17 +1212,21 @@ public class PlayerManager implements ParseCallback {
      * still being selected. This prevents a failed direct DV probe from
      * exposing a stale poster or the last frame before the GPU rebuild.
      * The probe frame only exists when automatic output can actually reach
-     * surface direct; while the stability guard pins automatic mode to GPU —
-     * or the device guard blocks zero copy, which makes
-     * {@link MpvPerformanceSetting#resolveSurfaceDirect} refuse direct output
-     * in every mode — there is nothing to hide, so holding the shutter would
-     * only withhold the picture while audio already plays.
+     * surface direct, so the shutter asks the same cheap gates
+     * {@link MpvPerformanceSetting#resolveSurfaceDirect} applies before it can
+     * return true: not zero-copy blocked, TV, hard decode. Dropping the TV term
+     * would close the shutter on phones, where direct output is unreachable
+     * ({@code leanback=false} makes the decision {@code not-tv}) — the shutter
+     * would then only withhold the picture while audio already plays, which is
+     * the regression fixed by 6a458ec11c.
      * Probing that gives up without a decision also releases the shutter,
      * otherwise the picture would stay hidden for the rest of the item.
      */
     public boolean shouldKeepVideoShutterClosed() {
         return isMpv()
                 && MpvPerformanceSetting.isAutoSurfaceDirectEnabled()
+                && Util.isLeanback()
+                && engine != null && engine.isHard()
                 && MpvPerformanceSetting.getOutputMode() == MpvPerformanceSetting.OUTPUT_AUTO
                 && !mpvAutoOutputEvaluated
                 && !mpvAutoOutputProbeGaveUp
@@ -1241,7 +1249,10 @@ public class PlayerManager implements ParseCallback {
     }
 
     public String getPositionTime(long delta) {
-        long time = Math.max(0, Math.min(getPosition() + delta, Math.max(0, getDuration())));
+        // 时长未知时不能把它当成上界 0，否则相对拖动的时间文本会被夹成 00:00；
+        // 未知就只受 0 下限约束。
+        long duration = resolveDuration();
+        long time = Math.max(0, Math.min(getPosition() + delta, duration > 0 ? duration : Long.MAX_VALUE));
         return Util.timeMs(time);
     }
 
@@ -1249,12 +1260,79 @@ public class PlayerManager implements ParseCallback {
         return player.getDuration();
     }
 
+    /**
+     * 引擎还没吐出总时长时的兜底。时长未知期间引擎返回 {@code C.TIME_UNSET}，
+     * 展示层直接使用它只能得到 00:00；宿主知道这一集的历史时长，可以让它先顶上。
+     * 传 {@code null} 取消兜底；返回值 {@code <= 0} 或抛异常都视作没有兜底。
+     */
+    public void setDurationFallback(@Nullable LongSupplier durationFallback) {
+        this.durationFallback = durationFallback;
+    }
+
+    /** 最近一次在主线程观察到的总时长；0 表示未知（直播或尚未就绪）。 */
+    public long getLastKnownDurationMs() {
+        return lastKnownDurationMs;
+    }
+
+    void resetKnownDuration() {
+        lastKnownDurationMs = 0L;
+    }
+
+    private void rememberDuration() {
+        if (player == null) return;
+        long duration = player.getDuration();
+        if (duration <= 0 && durationFallback != null) duration = fallbackDuration();
+        if (duration > 0) lastKnownDurationMs = duration;
+    }
+
+    private long fallbackDuration() {
+        try {
+            return durationFallback.getAsLong();
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
+    private long resolveDuration() {
+        long duration = getDuration();
+        if (duration > 0) return duration;
+        LongSupplier fallback = durationFallback;
+        if (fallback == null) return 0;
+        try {
+            return Math.max(0, fallback.getAsLong());
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     public String getDurationTime() {
-        return Util.timeMs(Math.max(0, getDuration()));
+        return Util.timeMs(resolveDuration());
     }
 
     public void setSub(Sub sub) {
-        if (sub == null || spec == null) return;
+        setSub(sub, false);
+    }
+
+    /**
+     * 挂载外挂字幕。
+     *
+     * <p>{@code expectSelected} 为真时，重启后必须确认这条字幕真的成了当前选中轨，
+     * 否则通过 {@code subtitleApplyListener} 回报失败。自动匹配过去只检查「调用过
+     * setSub」，而 setSub 只给 Media3 打 SELECTION_FLAG_DEFAULT 就等待自动选轨，
+     * 语言标签不合法或残留的禁用轨都会让选轨落空，界面却已经提示「已匹配」。
+     */
+    public void setSub(Sub sub, boolean expectSelected) {
+        if (sub == null || spec == null) {
+            if (expectSelected) notifySubtitleApplyResult(false);
+            return;
+        }
+        if (expectSelected) {
+            pendingSubtitleApply = sub;
+            pendingSubtitleSelectionIssued = false;
+            armSubtitleApplyTimeout();
+        } else {
+            clearPendingSubtitleApply();
+        }
         Track.delete(getKey(), C.TRACK_TYPE_TEXT);
         engine.resetTrack(C.TRACK_TYPE_TEXT);
         spec.setSub(sub);
@@ -1269,6 +1347,144 @@ public class PlayerManager implements ParseCallback {
         } else {
             restartCurrentItemWithState();
         }
+    }
+
+    /** 登记一次性回调：期待的字幕是否真的成为了当前选中轨。 */
+    public void setSubtitleApplyListener(Consumer<Boolean> listener) {
+        subtitleApplyListener = listener;
+    }
+
+    /** 超时调度；生产实现走 App 主线程队列，测试注入假实现以便驱动到期行为。 */
+    interface SubtitleApplyTimer {
+        void schedule(Runnable runnable, long delayMs);
+
+        void cancel(Runnable runnable);
+    }
+
+    private static final SubtitleApplyTimer APP_SUBTITLE_APPLY_TIMER = new SubtitleApplyTimer() {
+        @Override
+        public void schedule(Runnable runnable, long delayMs) {
+            App.removeCallbacks(runnable);
+            App.post(runnable, delayMs);
+        }
+
+        @Override
+        public void cancel(Runnable runnable) {
+            App.removeCallbacks(runnable);
+        }
+    };
+
+    private SubtitleApplyTimer subtitleApplyTimer;
+    private Runnable subtitleApplyTimeoutFallback;
+
+    private SubtitleApplyTimer subtitleApplyTimer() {
+        return subtitleApplyTimer == null ? APP_SUBTITLE_APPLY_TIMER : subtitleApplyTimer;
+    }
+
+    private void armSubtitleApplyTimeout() {
+        subtitleApplyTimer().schedule(subtitleApplyTimeoutRunnable(), Constant.TIMEOUT_PLAY);
+    }
+
+    /** 供 arm 与 cancel 复用的同一个 Runnable 实例；Unsafe 构造的测试实例没有初始化 final 字段。 */
+    private Runnable subtitleApplyTimeoutRunnable() {
+        if (subtitleApplyTimeoutRunnable != null) return subtitleApplyTimeoutRunnable;
+        if (subtitleApplyTimeoutFallback == null) subtitleApplyTimeoutFallback = this::onSubtitleApplyTimeout;
+        return subtitleApplyTimeoutFallback;
+    }
+
+    /** 丢弃「待确认字幕」的登记：它绑定的是当前 item 的轨道，换集/换源/release 后即失效。 */
+    void clearPendingSubtitleApply() {
+        subtitleApplyTimer().cancel(subtitleApplyTimeoutRunnable());
+        pendingSubtitleApply = null;
+        pendingSubtitleSelectionIssued = false;
+        subtitleApplyListener = null;
+    }
+
+    private void notifySubtitleApplyResult(boolean applied) {
+        Consumer<Boolean> listener = subtitleApplyListener;
+        clearPendingSubtitleApply();
+        if (listener != null) listener.accept(applied);
+    }
+
+
+    /**
+     * 轨道就绪后把待校验的外挂字幕选成当前轨道，并复核真实结果。
+     *
+     * <p>只有确认选中才允许报到成功；定位不到目标轨道、或选中项还没变成目标，一律保持
+     * 登记，由下一次轨道回调或到期检查按真实状态收口。轨道表为空、或只到了别的轨道组，
+     * 都不能当作失败证据——那一刻的轨道信息本来就不完整。
+     */
+    void resolvePendingSubtitleApply() {
+        Sub target = pendingSubtitleApply;
+        if (target == null || engine == null) return;
+        if (pendingSubtitleSelectionIssued) {
+            if (isSubtitleSelected(target)) notifySubtitleApplyResult(true);
+            return;
+        }
+        Track track = findTrackForSub(target);
+        if (track == null) return;
+        pendingSubtitleSelectionIssued = true;
+        armSubtitleApplyTimeout();
+        applyTrackSelection(Collections.singletonList(track));
+        if (pendingSubtitleApply == target && isSubtitleSelected(target)) notifySubtitleApplyResult(true);
+    }
+
+    private final Runnable subtitleApplyTimeoutRunnable = this::onSubtitleApplyTimeout;
+
+    /** 到期不再假设失败：读一次实际选中状态，确认不了才判未生效。 */
+    void onSubtitleApplyTimeout() {
+        Sub target = pendingSubtitleApply;
+        if (target == null) return;
+        notifySubtitleApplyResult(isSubtitleSelected(target));
+    }
+
+    private Track findTrackForSub(Sub sub) {
+        if (sub == null || engine == null) return null;
+        Format selected = getSelectedFormat(getCurrentTracks(), C.TRACK_TYPE_TEXT);
+        Format match = findSubtitleFormat(engine.getCurrentTracks(), sub, selected);
+        if (match == null) return null;
+        return selectionTrack(match, sub);
+    }
+
+    /**
+     * 构造一条「要选中的字幕轨」。
+     *
+     * <p>{@code Track.selected} 默认是 false，而 Exo 的 {@code TrackUtil.setTrackSelection}
+     * 只对 {@code isSelected()} 为真的轨道写选中索引：漏掉这一位会得到空索引 override，
+     * 等价于把字幕组整个清空——界面表现为「关闭字幕」被选中，正是自动匹配后
+     * 字幕不进画面的直接原因。MPV 侧同理由 {@code hasRequestedSubtitle} 依赖该标志。
+     */
+    static Track selectionTrack(Format format, Sub sub) {
+        Track track = new Track(C.TRACK_TYPE_TEXT, describeSubtitleName(format, sub), PlayerHelper.describeFormat(format)).playerId(format.id);
+        track.setSelected(true);
+        return track;
+    }
+
+    private static String describeSubtitleName(Format format, Sub sub) {
+        return TextUtils.isEmpty(format.label) ? sub.getName() : format.label;
+    }
+
+    static Format findSubtitleFormat(Tracks tracks, Sub sub, Format selectedFallback) {
+        if (tracks == null || tracks.isEmpty() || sub == null) return null;
+        List<Format> candidates = new ArrayList<>();
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_TEXT) continue;
+            for (int i = 0; i < group.length; i++) candidates.add(group.getTrackFormat(i));
+        }
+        if (candidates.isEmpty()) return null;
+        for (Format format : candidates) {
+            if (!TextUtils.isEmpty(format.label) && TextUtils.equals(format.label, sub.getName()) && mimeMatches(sub, format)) return format;
+        }
+        // 无匹配 label 就无法确认外挂身份；选中标志、唯一候选或同 mime/语言均不足以证明。
+        return null;
+    }
+
+    private boolean isSubtitleSelected(Sub sub) {
+        if (sub == null || engine == null) return false;
+        Tracks tracks = getCurrentTracks();
+        Format selected = getSelectedFormat(tracks, C.TRACK_TYPE_TEXT);
+        if (selected == null) return false;
+        return findSubtitleFormat(tracks, sub, selected) == selected;
     }
 
     /**
@@ -1342,6 +1558,10 @@ public class PlayerManager implements ParseCallback {
 
     private void restoreDanmakuDataSource() {
         if (danmakuController == null || TextUtils.isEmpty(currentDanmakuUrl)) return;
+        if (isStaleBundleDanmaku(currentDanmakuUrl)) {
+            clearDanmaku("stale_bundle_source");
+            return;
+        }
         if (!DanmakuUrlPolicy.classify(currentDanmakuUrl).isStatic()) return;
         loadingDanmakuKey = currentDanmakuKey;
         danmakuLoadStartedAtMs = SystemClock.elapsedRealtime();
@@ -1424,10 +1644,40 @@ public class PlayerManager implements ParseCallback {
                 "apply request reason=%s requested=%.3f current=%.3f user=%.3f state=%d playing=%s loading=%s",
                 reason, speed, current, userPlaybackSpeed, player.getPlaybackState(), player.isPlaying(), player.isLoading()));
         if (Math.abs(current - speed) < 0.001f) return;
+        prepareExoAudioForSpeed(speed, current, reason);
         player.setPlaybackParameters(player.getPlaybackParameters().withSpeed(speed));
         logNetworkGuard(String.format(java.util.Locale.US,
                 "apply result reason=%s requested=%.3f actual=%.3f", reason, speed, player.getPlaybackParameters().speed));
         PlaybackTrace.log("exo-network-protection", playbackTrace.current(), "speed %.3f->%.3f reason=%s user=%.2f", current, speed, reason, userPlaybackSpeed);
+    }
+
+    /**
+     * Tells the EXO engine the rate before the player applies it, and gives an already running
+     * compressed output the chance to become PCM once. A vendor compressed track is decoded by the
+     * device, so neither the sink's processors nor a later speed value can change its rate; only a
+     * pipeline that selects the format again at this rate can. Rebuilding on every change would
+     * reload the media for nothing, hence the one-shot guards: the rate has to leave 1x, the
+     * current output still has to be that compressed output, and a rebuild that re-applies the
+     * speed must not arrive here again.
+     */
+    private void prepareExoAudioForSpeed(float speed, float current, String reason) {
+        if (!(engine instanceof ExoPlayerEngine exo)) return;
+        exo.setPlaybackSpeed(speed);
+        if (speedChangeAudioRebuildInProgress
+                || Math.abs(speed - 1f) < 0.001f
+                || Math.abs(current - 1f) >= 0.001f
+                || player.getPlaybackState() != Player.STATE_READY) return;
+        AudioPlaybackDiagnostics.OutputMode mode = getAudioPlaybackDiagnostics().outputMode();
+        if (mode != AudioPlaybackDiagnostics.OutputMode.PASSTHROUGH
+                && mode != AudioPlaybackDiagnostics.OutputMode.COMPRESSED_DIRECT) return;
+        speedChangeAudioRebuildInProgress = true;
+        try {
+            PlaybackTrace.log("exo-audio-direct", playbackTrace.current(),
+                    "speed %.3f->%.3f reason=%s rebuild=pcm", current, speed, reason);
+            rebuildAudioPipeline();
+        } finally {
+            speedChangeAudioRebuildInProgress = false;
+        }
     }
 
     private void resetNetworkProtectionSession(String reason) {
@@ -1720,7 +1970,25 @@ public class PlayerManager implements ParseCallback {
         return SPEED_PRESETS[0];
     }
 
+    /**
+     * 用户/界面选轨入口。
+     *
+     * <p>字幕相关的手动选择优先于自动匹配：用户点了别的字幕或关掉字幕，就不能再被
+     * 后到的自动目标覆盖，所以这里先丢掉待确认登记。音轨/视轨选择不动字幕登记，
+     * 免得无关操作中断正在进行的字幕匹配。
+     */
     public void setTrack(List<Track> tracks) {
+        if (tracks != null && containsSubtitleTrack(tracks)) clearPendingSubtitleApply();
+        applyTrackSelection(tracks);
+    }
+
+    private static boolean containsSubtitleTrack(List<Track> tracks) {
+        for (Track track : tracks) if (track != null && track.getType() == C.TRACK_TYPE_TEXT) return true;
+        return false;
+    }
+
+    /** 内部选轨通道：不清待确认登记，自动匹配的两阶段确认依赖它。 */
+    private void applyTrackSelection(List<Track> tracks) {
         mpvExplicitSubtitlePreference = hasRequestedSubtitle(tracks);
         if (mpvExplicitSubtitlePreference && engine instanceof MpvPlayerEngine mpv) {
             mpv.retainSubtitleSurfaceForCurrentItem();
@@ -1780,8 +2048,7 @@ public class PlayerManager implements ParseCallback {
         ijkRealtimeRecoveryController.onUserSeek(playbackAutoSession, now);
         ijkDecodePressureController.onUserSeek(playbackAutoSession, now);
         resetNetworkProtectionSession("user-seek");
-        if (isExo() && adAudioRuntime.isSpeechConfigured()
-                && !adAudioRuntime.isSpeechSuppressed()) {
+        if (isExo()) {
             PlaybackAnalyticsListener.onUserSeekRequested(
                     player.getCurrentPosition(),
                     time,
@@ -1793,7 +2060,7 @@ public class PlayerManager implements ParseCallback {
         }
         player.seekTo(time);
         cancelBufferingStallWatchdog();
-        if (isExo()) armBufferingStallWatchdog();
+        armBufferingStallWatchdog();
     }
 
     public long getTextOffsetMs() {
@@ -1824,12 +2091,14 @@ public class PlayerManager implements ParseCallback {
         else resetNetworkProtectionSession("reset");
         retry = 0;
         localProxyRetry = 0;
+        transientSourceRetry = 0;
         resetPlayerFallback();
         hardDecodeSwitchRetryArmed = false;
         clearPendingSwitchRestore();
     }
 
     public void clear() {
+        resetKnownDuration();
         prepareSeq++;
         if (engine != null) engine.cancelPendingPrepare();
         lutApplySeq++;
@@ -1842,6 +2111,8 @@ public class PlayerManager implements ParseCallback {
         // （DRM 不支持、阅读器路由、地址为空），登记会留在这里；不清掉的话
         // 会被后续某次无关起播（例如音频迷你播放器）取走并挂上。
         pendingRestoreSub = null;
+        // 切集换媒体后，上一条字幕的待确认登记与它的到期检查都不该再落地。
+        clearPendingSubtitleApply();
         clearPendingSwitchRestore();
         clearDanmaku("clear");
         lutAppliedForItem = false;
@@ -1909,26 +2180,22 @@ public void resetTrack(int type) {
         callback.onPrepare();
     }
 
-    private void refreshAdAudioRuntime() {
-        if (isReleased()) return;
-        adAudioRuntime.refresh();
-        if (!adAudioRuntime.needsPipelineRebuild()) return;
-        if (adAudioPipelineRebuilds >= MAX_AD_AUDIO_PIPELINE_REBUILDS) return;
-        adAudioPipelineRebuilds++;
-        if (SpiderDebug.isEnabled()) SpiderDebug.log("ad-audio", "pipeline rebuild requested exo=%b attempt=%d", isExo(), adAudioPipelineRebuilds);
-        rebuildAudioPipeline();
-    }
-
     public void restoreVideoTrack() {
         if (engine != null) engine.restoreVideoTrack();
     }
 
     public void toggleDecode() {
         beginIjkRuntimeManualOverride();
+        int previousDecode = engine.getDecode();
         int next = engine.isHard() ? PlayerEngine.SOFT : PlayerEngine.HARD;
         boolean resetVideoSurface = playerType == PlayerSetting.EXO && next == PlayerEngine.HARD;
         hardDecodeSwitchRetryArmed = next == PlayerEngine.HARD;
         beginPlaybackTrace("switch-decode");
+        // The control bar's decode button is the primary manual soft/hard switch, so it must be
+        // attributable like every other switch. switchDecode(…) logs for the source-refresh path
+        // only; without this line the most common manual switch produced no switch-cause row at all.
+        logSwitchCause("decode", "user-choice", playerType, playerType,
+                previousDecode, next, false, getPosition());
         engine.setDecode(next);
         if (engine instanceof ExoPlayerEngine exo) {
             exo.prepareFrameSchedulingForNextPlayback();
@@ -1937,11 +2204,61 @@ public void resetTrack(int type) {
         setMediaItem();
     }
 
+    /**
+     * Hard decode registers hardware decoders exclusively, so on a device without a
+     * hardware decoder for the stream's codec the session runs on platform software
+     * decoders while the OSD still reports hardware decode, and the soft-decode
+     * tuning plus the matching renderer set stay inactive. Two states are answered
+     * here with one software switch per playback request: a video track that no
+     * renderer can decode, and a video track whose codec has no hardware decoder.
+     * ExoPlayer drops the first kind silently and keeps playing audio and subtitles
+     * over the cover image, so neither state is visible as an error.
+     */
+    private void maybeFallbackToSoftDecode(Tracks tracks) {
+        if (softDecodeFallbackAttempted) return;
+        if (engine == null || !isExo() || !engine.isHard()) return;
+        if (!PlaybackPerformanceSetting.isDecoderFallbackEnabled()) return;
+        if (!needsSoftDecode(tracks)) return;
+        softDecodeFallbackAttempted = true;
+        PlaybackTrace.log("switch-decode", playbackTrace.current(), "auto software mode: hard decode has no hardware video path");
+        App.post(this::fallbackToSoftDecode);
+    }
+
+    /**
+     * True when hard decode cannot serve the video track with a hardware decoder. The video track
+     * playback actually selected decides whenever a renderer selected one, and the whole-set
+     * "nothing is decodable at all" state is the only other proof. A container may carry several
+     * video track groups, so an undecodable or software-only group that is not the one playing is
+     * not evidence that the playing track has no hardware path.
+     */
+    private static boolean needsSoftDecode(Tracks tracks) {
+        if (tracks == null || tracks.isEmpty()) return false;
+        Format selected = getSelectedFormat(tracks, C.TRACK_TYPE_VIDEO);
+        if (selected != null) return !ExoUtil.hasHardwareVideoDecoder(selected.sampleMimeType);
+        return hasTrack(tracks, C.TRACK_TYPE_VIDEO) && !hasHandledTrack(tracks, C.TRACK_TYPE_VIDEO);
+    }
+
+    private void fallbackToSoftDecode() {
+        if (engine == null || !engine.isHard()) return;
+        int previousDecode = engine.getDecode();
+        hardDecodeSwitchRetryArmed = false;
+        beginPlaybackTrace("switch-decode-auto");
+        logSwitchCause("decode", "auto-no-hardware-decoder", playerType, playerType,
+                previousDecode, PlayerEngine.SOFT, false, getPosition());
+        engine.setDecode(PlayerEngine.SOFT);
+        if (engine instanceof ExoPlayerEngine exo) {
+            exo.prepareFrameSchedulingForNextPlayback();
+        }
+        rebuildPlayer(false);
+        setMediaItem();
+    }
+
     public void switchDecode(PlaySpec freshSpec, long position, float speed, boolean repeat) {
         if (engine == null || player == null || freshSpec == null) return;
         beginIjkRuntimeManualOverride();
         beginPlaybackTrace("switch-decode-fresh");
         int next = engine.isHard() ? PlayerEngine.SOFT : PlayerEngine.HARD;
+        logSwitchCause("decode", "user-choice", playerType, playerType, engine.getDecode(), next, false, position);
         boolean resetVideoSurface = playerType == PlayerSetting.EXO && next == PlayerEngine.HARD;
         boolean wasPlayWhenReady = player.getPlayWhenReady();
         prepareSeq++;
@@ -1967,6 +2284,7 @@ public void resetTrack(int type) {
         beginIjkRuntimeManualOverride();
         beginPlaybackTrace("switch-decode-result");
         int next = engine.isHard() ? PlayerEngine.SOFT : PlayerEngine.HARD;
+        logSwitchCause("decode", "user-choice", playerType, playerType, engine.getDecode(), next, false, position);
         boolean resetVideoSurface = playerType == PlayerSetting.EXO && next == PlayerEngine.HARD;
         boolean wasPlayWhenReady = player.getPlayWhenReady();
         prepareSeq++;
@@ -2017,11 +2335,26 @@ public void resetTrack(int type) {
      * 因为调用方紧接着就会 start/parse 新地址；只换引擎并记下本次会话内核。
      */
     public void preparePlayer(int type) {
+        preparePlayer(type, false);
+    }
+
+    /**
+     * 自动线路回退需要丢弃失败现场的 renderer/Surface 状态。
+     * force 只允许错误恢复路径使用；普通起播保持“同核心不重建”的原有行为。
+     *
+     * <p>force 同时就是归因信号：只有 onError 重试会传 true，所以原因无需额外参数。
+     */
+    public void preparePlayer(int type, boolean force) {
         int next = resolveAvailablePlayer(PlayerSetting.sanitizePlayer(type));
         PlayerSetting.putActivePlayer(next);
-        if (engine == null || player == null || next == playerType) return;
+        if (engine == null || player == null || (next == playerType && !force)) return;
         int decode = engine.getDecode();
+        int previousType = playerType;
         resetPlayerFallback();
+        // Read the position while the old engine is still alive: the switch-cause log below runs
+        // after engine.release(), and getPosition() would then report the released player's state
+        // instead of where playback actually was when the kernel was swapped.
+        long positionBeforeRelease = Math.max(0, getPosition());
         manualPlayerSwitchPending = false;
         beginPlaybackTrace("prepare-player");
         prepareSeq++;
@@ -2030,12 +2363,17 @@ public void resetTrack(int type) {
         stopParse();
         engine.release();
         playerType = next;
-        spec = null;
-        clearPendingSwitchRestore();
+        logSwitchCause(force ? "history-kernel-retry-after-error" : "history-kernel-before-play",
+                previousType, next, decode, decode, true, positionBeforeRelease);
         if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "prepare player type=%d decode=%d", next, decode);
         engine = buildEngine(playerType, sanitizeDecode(decode));
         player = engine.getPlayer();
-        callback.onPlayerRebuild(player, false);
+        // Keep the previous ownership key until the UI has rebound the replacement
+        // player. Clearing it first makes isOwner() fail and skips setRender(),
+        // leaving PlayerView attached to the released player while audio continues.
+        callback.onPlayerRebuild(player, force);
+        spec = null;
+        clearPendingSwitchRestore();
     }
 
     public void switchPlayer(int type, PlaySpec freshSpec, long position, float speed, boolean repeat) {
@@ -2074,6 +2412,7 @@ public void resetTrack(int type) {
         boolean resetVideoSurface = type != playerType;
         boolean wasPlayWhenReady = player.getPlayWhenReady();
         int decode = engine.getDecode();
+        int previousType = playerType;
         prepareSeq++;
         resetLutRuntimeState("switch_player_result", true);
         stopNativeAudioSession();
@@ -2081,6 +2420,7 @@ public void resetTrack(int type) {
         engine.release();
         playerType = type;
         PlayerSetting.putActivePlayer(type);
+        logSwitchCause("user-choice", previousType, type, decode, decode, true, position);
         engine = buildEngine(playerType, decode);
         player = engine.getPlayer();
         playWhenReady = wasPlayWhenReady;
@@ -2114,34 +2454,51 @@ public void resetTrack(int type) {
         manualPlayerSwitchPending = manual;
         if (manual) beginIjkRuntimeManualOverride();
         beginPlaybackTrace("switch-player");
-        switchEngine(type, true, true, true);
+        switchEngine(type, true, true, true, engine.getDecode(), "user-choice");
     }
 
     /**
-     * chosen 区分「用户为本次播放选定的内核」与「当前实际在跑的引擎」：
-     * 手动切换要更新会话内核（供取播放地址、写历史使用），
-     * 而播放失败后的自动回退只换引擎，不能改写用户的选择。
+     * 会话内核（{@link PlayerSetting#putActivePlayer}）一律跟随本次实际建起来的引擎，
+     * 自动回退也不例外：取播放地址、IJK 运行时判定、LUT 资格都读它，
+     * 保留旧值只会让「以为在跑 A、实际在跑 B」的分叉继续传播。
+     * 用户选定的内核由历史记录承载（{@code rememberPlayerKernel}），不靠这里保留。
+     * {@code chosen} 只用于归因日志：本次切换是否由用户选定。
      */
     private void switchEngine(int type, boolean chosen, boolean preserveState, boolean notifyPrepare) {
         int decode = engine.getDecode();
-        switchEngine(type, chosen, preserveState, notifyPrepare, decode);
+        switchEngine(type, chosen, preserveState, notifyPrepare, decode, "user-choice");
     }
 
     private void switchEngine(int type, boolean chosen, boolean preserveState, boolean notifyPrepare, int decode) {
+        switchEngine(type, chosen, preserveState, notifyPrepare, decode, "unspecified");
+    }
+
+    private void switchEngine(int type, boolean chosen, boolean preserveState, boolean notifyPrepare, int decode, String cause) {
         long position = preserveState ? getPosition() : 0;
         float speed = preserveState ? getSpeed() : 1f;
         boolean repeat = preserveState && isRepeatOne();
         boolean wasPlayWhenReady = preserveState && player != null ? player.getPlayWhenReady() : playWhenReady;
-        switchEngine(type, chosen, notifyPrepare, decode, position, speed, repeat, wasPlayWhenReady);
+        switchEngine(type, chosen, notifyPrepare, decode, position, speed, repeat, wasPlayWhenReady, cause);
     }
 
     private void switchEngine(int type, boolean chosen, boolean notifyPrepare, int decode, long position, float speed, boolean repeat, boolean wasPlayWhenReady) {
+        switchEngine(type, chosen, notifyPrepare, decode, position, speed, repeat, wasPlayWhenReady, "unspecified");
+    }
+
+    private void switchEngine(int type, boolean chosen, boolean notifyPrepare, int decode, long position, float speed, boolean repeat, boolean wasPlayWhenReady, String cause) {
+        int previousType = playerType;
+        int previousDecode = engine == null ? -1 : engine.getDecode();
         prepareSeq++;
         resetLutRuntimeState("switch_player", true);
         stopNativeAudioSession();
         engine.release();
         playerType = type;
-        if (chosen) PlayerSetting.putActivePlayer(type);
+        // 会话内核必须等于刚建起来的这个引擎。自动回退（失败换核、内核不可用）也走这里：
+        // 留下旧值会让取播放地址、IJK 运行时判定、LUT 资格继续按已放弃的内核分叉，
+        // 于是「以为在跑 A、实际在跑 B」被后续每一次取址放大。用户的选择由历史记录承载，
+        // 每次起播 applyHistoryPlayerKernel() 会重新写回它。
+        PlayerSetting.putActivePlayer(type);
+        logSwitchCause(cause, previousType, type, previousDecode, sanitizeDecode(decode), chosen, position);
         if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "switch player type=%d chosen=%s position=%d spec=%s", type, chosen, position, debugSpec());
         engine = buildEngine(playerType, sanitizeDecode(decode));
         player = engine.getPlayer();
@@ -5935,14 +6292,9 @@ public void resetTrack(int type) {
     }
 
     private PlayerEngine buildEngine(int type, int decode) {
-        // Every engine build discards the AudioSink that carried the PCM tap, so the next
-        // one deserves a fresh attempt budget. rebuildAudioPipeline() itself does not come
-        // through here, which is what keeps the cap meaningful.
-        adAudioPipelineRebuilds = 0;
         if (type != PlayerSetting.EXO) {
             exoSpeedRestoreState.clear();
             mediaSignals.detachPipeline();
-            adAudioRuntime.suspend();
         }
         PlayerEngine next = switch (type) {
             case PlayerSetting.IJK -> new IjkPlayerEngine(decode, listener);
@@ -5951,58 +6303,6 @@ public void resetTrack(int type) {
             default -> new ExoPlayerEngine(decode, listener, mediaSignals, mediaClock);
         };
         return next;
-    }
-
-    private final class AdAudioPlaybackPort implements AdAudioRuntimeController.PlaybackPort {
-
-        @Override
-        public boolean isEligible(long sessionId, long generation) {
-            PlaybackMediaSignalHub.Session session = mediaSignals.session();
-            return session.id() == sessionId
-                    && session.generation() == generation
-                    && player != null
-                    && engine != null
-                    && spec != null
-                    && isExo()
-                    && player.getPlaybackState() == Player.STATE_READY
-                    && player.getCurrentMediaItem() != null
-                    && !player.isCurrentMediaItemLive()
-                    && player.getDuration() > 0L
-                    && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM);
-        }
-
-        @Override
-        public AdSkipCoordinator.PlaybackSnapshot snapshot(long sessionId, long generation) {
-            PlaybackMediaSignalHub.Session session = mediaSignals.session();
-            long position = player == null ? 0L : Math.max(0L, player.getCurrentPosition());
-            long duration = player == null ? C.TIME_UNSET : player.getDuration();
-            boolean live = player == null || player.isCurrentMediaItemLive();
-            boolean seekable = isEligible(session.id(), session.generation());
-            return new AdSkipCoordinator.PlaybackSnapshot(
-                    session.id(), session.generation(), position, duration,
-                    seekable, live, mediaClock.snapshot(SystemClock.elapsedRealtime()));
-        }
-
-        @Override
-        public AdSkipCoordinator.SeekResult seekTo(long sessionId, long generation, long positionMs) {
-            PlaybackMediaSignalHub.Session before = mediaSignals.session();
-            if (!isEligible(sessionId, generation)
-                    || before.id() != sessionId
-                    || before.generation() != generation) {
-                return AdSkipCoordinator.SeekResult.rejected(before.id(), before.generation());
-            }
-            long duration = player.getDuration();
-            long target = Math.max(0L, Math.min(positionMs, duration));
-            try {
-                PlayerManager.this.seekTo(target);
-            } catch (RuntimeException e) {
-                PlaybackMediaSignalHub.Session current = mediaSignals.session();
-                return AdSkipCoordinator.SeekResult.rejected(current.id(), current.generation());
-            }
-            PlaybackMediaSignalHub.Session after = mediaSignals.session();
-            return new AdSkipCoordinator.SeekResult(
-                    after.id() == sessionId, after.id(), after.generation());
-        }
     }
 
     public void browse(PlaySpec spec) {
@@ -6021,10 +6321,10 @@ public void resetTrack(int type) {
     }
 
     public void start(PlaySpec spec, long timeout, boolean playWhenReady, long positionMs) {
-        adAudioRuntime.suspend();
-        adAudioPipelineRebuilds = 0;
         mediaSession.begin(0L);
         endPlaybackTelemetrySession("replace-start");
+        resetKnownDuration();
+        clearPendingSubtitleApply();
         prepareIjkRuntimeForUserPlayback();
         clearPendingSwitchRestore();
         clearDanmaku("start");
@@ -6035,8 +6335,10 @@ public void resetTrack(int type) {
         this.playWhenReady = playWhenReady;
         manualPlayerSwitchPending = false;
         localProxyRetry = 0;
+        transientSourceRetry = 0;
         resetPlayerFallback();
         hardDecodeSwitchRetryArmed = false;
+        softDecodeFallbackAttempted = false;
         setMediaItem(timeout);
     }
 
@@ -6050,10 +6352,10 @@ public void resetTrack(int type) {
 
     public void parse(String key, Result result, boolean useParse, MediaMetadata metadata,
                       boolean playWhenReady, long positionMs) {
-        adAudioRuntime.suspend();
-        adAudioPipelineRebuilds = 0;
         mediaSession.begin(0L);
         endPlaybackTelemetrySession("replace-parse");
+        resetKnownDuration();
+        clearPendingSubtitleApply();
         prepareIjkRuntimeForUserPlayback();
         stopParse();
         clearPendingSwitchRestore();
@@ -6069,6 +6371,7 @@ public void resetTrack(int type) {
         parseHealthRecorded = false;
         resetPlayerFallback();
         hardDecodeSwitchRetryArmed = false;
+        softDecodeFallbackAttempted = false;
         parseJob = ParseJob.create(this).start(result, useParse);
     }
 
@@ -6976,6 +7279,10 @@ public void resetTrack(int type) {
         }
         if (danmakuController == null) return;
         String url = DanmakuUrlPolicy.normalize(DanmakuSetting.getValidApiUrl(), item.getRealUrl());
+        if (isStaleBundleDanmaku(url)) {
+            clearDanmaku("stale_bundle_source");
+            return;
+        }
         DanmakuUrlPolicy.SourceType sourceType = DanmakuUrlPolicy.classify(url);
         if (!sourceType.isSupported()) {
             if (spec != null) spec.setDanmaku(item);
@@ -7033,6 +7340,24 @@ public void resetTrack(int type) {
         loadingDanmakuKey = null;
         danmakuLoadStartedAtMs = 0;
         danmakuLoadInProgress = false;
+    }
+
+    /** 换源后上一场本地包加载的弹幕还挂在屏幕上，这里把它清掉。 */
+    public void dropStaleBundleDanmaku() {
+        if (isStaleBundleDanmaku(currentDanmakuUrl)) clearDanmaku("stale_bundle_source");
+    }
+
+    /** 只有「属于本地包、且本地包已经不是当前源」的回环地址才算残留。 */
+    private static boolean isStaleBundleDanmaku(String url) {
+        // 只有「属于本地包、且本地包已经不是当前源」的回环地址才算残留：
+        // 反过来问「用户有没有配置」会把仍在工作的本地包弹幕也清掉（条目地址是 ws://127.0.0.1:<端口>/live，
+        // 既不等于配置的 api 地址，也不等于兜底地址）。归属只认 NodeRuntime 真的开过的端口：
+        // 形态（回环 + path /danmaku）不是归属证明，用户自建的回环弹幕服务形态相同。
+        if (TextUtils.isEmpty(url)) return false;
+        if (TextUtils.equals(url, DanmakuSetting.getConfiguredApiUrl())) return false;
+        if (!DanmakuUrlPolicy.isLoopback(url)) return false;
+        if (DanmakuSetting.isBundleSource()) return false;
+        return NodeRuntime.ownsLoopbackPort(url);
     }
 
     private void clearDanmaku(String reason) {
@@ -7237,7 +7562,6 @@ public void resetTrack(int type) {
         clearExoDecoderResourceRecovery(true);
         lastIjkTimelinePublicationKey = null;
         playbackTrace.begin();
-        speechAdPlaybackHealth.reset();
         long now = SystemClock.elapsedRealtime();
         playbackAutoSession = playbackAutoContextStore.beginSession(playbackTrace.current(), now);
         rtspLiveLagController.beginSession(playbackAutoSession);
@@ -7456,10 +7780,6 @@ public void resetTrack(int type) {
     private void publishPlaybackTelemetryTick() {
         if (!playbackAutoSession.active()) return;
         publishPlaybackTelemetry();
-        // The ad-audio runtime has no position pump of its own: host position is otherwise
-        // only published on bind/refresh/state change, so a provider that is parked waiting
-        // for an eligible position would never be re-driven during steady playback.
-        refreshAdAudioRuntime();
         schedulePlaybackTelemetry();
     }
 
@@ -8564,10 +8884,10 @@ public void resetTrack(int type) {
             if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "state=%s spec=%s", stateName(state), debugSpec());
             publishPlaybackAutoContext(state != Player.STATE_IDLE);
             if (state == Player.STATE_READY) {
+                rememberDuration();
                 cancelBufferingStallWatchdog();
                 completeMpvDirectFirstFrame(state);
                 manualPlayerSwitchPending = false;
-                App.post(PlayerManager.this::refreshAdAudioRuntime);
                 ijkRuntimeProfileController.onPrepared(
                         playbackAutoSession, SystemClock.elapsedRealtime());
                 ijkFirstFrameWatchdog.onPrepared(
@@ -8584,7 +8904,7 @@ public void resetTrack(int type) {
                 applyLutForCurrentItem();
                 scheduleNetworkProtection(0);
             } else if (state == Player.STATE_BUFFERING) {
-                if (isExo()) armBufferingStallWatchdog();
+                armBufferingStallWatchdog();
                 App.removeCallbacks(networkProtectionRunnable);
                 // Do not reset/disrupt the network guard here. BUFFERING is transient and
                 // clearing its trend makes repeated stalls permanently outrun the 10 s
@@ -8608,6 +8928,7 @@ public void resetTrack(int type) {
 
         @Override
         public void onTimelineChanged(@NonNull Timeline timeline, int reason) {
+            if (!timeline.isEmpty()) rememberDuration();
             if (isExo()) scheduleNetworkProtection(0);
             if (!(engine instanceof IjkPlayerEngine)) return;
             int index = player == null ? C.INDEX_UNSET : player.getCurrentMediaItemIndex();
@@ -8630,7 +8951,6 @@ public void resetTrack(int type) {
             if (reason != Player.DISCONTINUITY_REASON_SEEK) {
                 mediaSession.reset(Math.max(0L, newPosition.positionMs),
                         PlaybackMediaSignalHub.ResetReason.SOURCE_CHANGED);
-                App.post(PlayerManager.this::refreshAdAudioRuntime);
             }
             rtspLiveLagController.onPositionDiscontinuity(playbackAutoSession);
             ijkRealtimeRecoveryController.onPositionDiscontinuity(
@@ -8668,6 +8988,7 @@ public void resetTrack(int type) {
         @Override
         public void onTracksChanged(@NonNull Tracks tracks) {
             if (playbackTrackSequence < Long.MAX_VALUE) playbackTrackSequence++;
+            rememberDuration();
             publishPlaybackAutoContext(false);
             if (isExo()) scheduleNetworkProtection(0);
             if (!tracks.isEmpty() && !initTrack) {
@@ -8679,10 +9000,14 @@ public void resetTrack(int type) {
                 callback.onTracksChanged();
                 initTrack = true;
             }
+            // 放在 initTrack 守卫之外：显式选轨会再次触发本回调，而那时 initTrack 已是
+            // true。留在守卫内会让「选轨已下发」永远等不到复核，最终只能靠超时兜底。
+            if (pendingSubtitleApply != null) resolvePendingSubtitleApply();
             markStartupCompletion(player != null && player.getPlaybackState() == Player.STATE_READY, tracks);
             publishPlaybackTelemetry();
             applyLutForCurrentItem();
             scheduleMpvAutoOutputEvaluation();
+            maybeFallbackToSoftDecode(tracks);
         }
 
         @Override
@@ -8752,6 +9077,7 @@ public void resetTrack(int type) {
             if (decoderRuntimeObserved && retryExoDecoderRuntimeFailure(e)) return;
             if (action == PlayerEngine.ErrorAction.DECODE && retryHardDecodeSwitch(e)) return;
             if (action == PlayerEngine.ErrorAction.FATAL && retryLocalProxy(e)) return;
+            if (retryTransientSourceFailure(e, failure)) return;
             if (shouldStopOnManualSwitchFailure(manualPlayerSwitchPending, action)) {
                 finishPlaybackProfileAbSession(
                         "manual-switch-error", SystemClock.elapsedRealtime());
@@ -8777,11 +9103,13 @@ public void resetTrack(int type) {
     };
 
     private void armBufferingStallWatchdog() {
-        if (!isExo() || player == null || spec == null) return;
-        bufferingStallWatchdog.arm(
-                SystemClock.elapsedRealtime(),
-                Math.max(0, player.getCurrentPosition()),
-                nativeBufferedPosition());
+        if (player == null || spec == null) return;
+        long position = Math.max(0, player.getCurrentPosition());
+        long buffered = nativeBufferedPosition();
+        bufferingStallWatchdog.arm(SystemClock.elapsedRealtime(), position, buffered);
+        PlaybackTrace.log("buffering-stall", playbackTrace.current(),
+                "action=arm player=%d decode=%d position=%d buffered=%d loading=%s",
+                playerType, engine == null ? -1 : engine.getDecode(), position, buffered, player.isLoading());
         App.post(bufferingStallRunnable, BUFFERING_STALL_POLL_INTERVAL_MS);
     }
 
@@ -8795,7 +9123,7 @@ public void resetTrack(int type) {
     }
 
     private void checkBufferingStall() {
-        if (!isExo() || player == null || spec == null) {
+        if (player == null || spec == null) {
             cancelBufferingStallWatchdog();
             return;
         }
@@ -8822,9 +9150,16 @@ public void resetTrack(int type) {
     }
 
     private void onBufferingStall(long positionMs, long bufferedPositionMs) {
+        // Read the measured stall *before* disarming: cancelBufferingStallWatchdog() resets the
+        // watchdog, and stalledDurationMs() reports -1 once disarmed — the log would then always
+        // claim stalledMs=-1 instead of the duration that actually tripped the timeout.
+        long stalledMs = bufferingStallWatchdog.stalledDurationMs(SystemClock.elapsedRealtime());
         cancelBufferingStallWatchdog();
+        boolean loading = player != null && player.isLoading();
         PlaybackTrace.log("buffering-stall", playbackTrace.current(),
-                "stalled position=%d buffered=%d player=%d", positionMs, bufferedPositionMs, playerType);
+                "action=timeout stalledMs=%d loading=%s position=%d buffered=%d player=%d decode=%d",
+                stalledMs, loading, positionMs, bufferedPositionMs, playerType,
+                engine == null ? -1 : engine.getDecode());
         PlaybackException e = new PlaybackException(
                 ResUtil.getString(R.string.error_play_timeout), null, PlaybackException.ERROR_CODE_TIMEOUT);
         if (fallbackPlayback(e)) return;
@@ -8846,6 +9181,17 @@ public void resetTrack(int type) {
             finishPlaybackProfileAbSession(
                     "manual-switch-timeout", SystemClock.elapsedRealtime());
             callback.onError(ResUtil.getString(R.string.error_play_timeout));
+            return;
+        }
+        // A standard offload output that accepted payload but never consumed it is only
+        // recoverable by changing the output mode. Switching decode mode or kernel cannot help and
+        // would cost a second timeout, so this must run before the generic fallback.
+        if (PlayerSetting.getFailureFallback() != PlayerSetting.FALLBACK_DISABLED
+                && engine instanceof ExoPlayerEngine exo
+                && exo.recoverStalledOffloadOutputWithPcm()) {
+            // The engine restarts the item internally, bypassing setMediaItem, so re-arm the
+            // startup guard that path would otherwise have armed on its own.
+            App.post(runnable, Constant.TIMEOUT_PLAY);
             return;
         }
         if (fallbackPlayback(e)) return;
@@ -9077,6 +9423,8 @@ public void resetTrack(int type) {
         int seq = ++prepareSeq;
         PlaySpec target = spec;
         long position = Math.max(0, getPosition());
+        logSwitchCause("decode", "hard-decode-switch-retry", playerType, playerType,
+                engine.getDecode(), PlayerEngine.HARD, false, position);
         float speed = getSpeed();
         boolean repeat = isRepeatOne();
         boolean wasPlayWhenReady = player.getPlayWhenReady();
@@ -9267,6 +9615,49 @@ public void resetTrack(int type) {
         return true;
     }
 
+    /**
+     * 取不到/读不懂流时重试本项，而不是换内核。
+     * <p>
+     * 实测（2026-10，本地包直播）：合并源会整段返回空体 / 400 / 非 m3u8 文本，
+     * EXO 报 {@code code=2000}，旧逻辑立刻换内核（EXO→系统→软解）把可用内核一并烧掉，
+     * 用户看到的就是「0 KB/s 黑屏、标签一路变」。这类失败与解码器无关，重试本项才有意义；
+     * 重试窗口用完才继续走换线/换源的既有路径。
+     */
+    private boolean retryTransientSourceFailure(PlaybackException e, PlaybackErrorClassifier.Failure failure) {
+        if (spec == null || spec.getUrl() == null || engine == null || failure == null) return false;
+        if (!PlaybackErrorClassifier.isTransientSourceFailure(failure.stage(), e.errorCode)) return false;
+        // 直播端点抖动值得多等；点播死链不该把「换源」推迟十几秒，因此用更小的窗口让上层尽早接管。
+        int maxRetry = isLive() ? TRANSIENT_SOURCE_MAX_RETRY : TRANSIENT_SOURCE_VOD_MAX_RETRY;
+        if (transientSourceRetry >= maxRetry) return false;
+        int attempt = ++transientSourceRetry;
+        long delay = TRANSIENT_SOURCE_RETRY_DELAYS_MS[Math.min(attempt - 1, TRANSIENT_SOURCE_RETRY_DELAYS_MS.length - 1)];
+        PlaybackTrace.log("player", playbackTrace.current(),
+                "transient-source-retry attempt=%d/%d delay=%d stage=%s errorCode=%s",
+                attempt, maxRetry, delay, failure.stage().label(), failure.errorCode());
+        App.removeCallbacks(runnable);
+        App.post(() -> {
+            if (spec == null || attempt != transientSourceRetry) return;
+            setMediaItem();
+        }, delay);
+        return true;
+    }
+
+    /**
+     * 网络/解析/本机端点故障只是「取不到流」，换内核解不了它；只有解码器相关失败才值得换核。
+     * <p>
+     * 这里必须比 {@link #retryTransientSourceFailure} 更严格：媒体容器/编解码「不支持」是内容
+     * 能力边界，换 IJK/MPV 往往仍能播（AVS3、RMVB 等），把整类 MEDIA_PARSING 都挡在内核回退
+     * 之外会让这些源从「换核可播」退化成「直接报错」，所以只把 manifest 格式错误视为临时失败，
+     * 其余解析失败仍允许换核。
+     */
+    private boolean isKernelFallbackEligible(PlaybackException e) {
+        PlaybackErrorClassifier.Failure failure = PlaybackErrorClassifier.classify(e, getEffectivePlaybackRoute());
+        if (!PlaybackErrorClassifier.isTransientSourceFailure(failure.stage(), e.errorCode)) return true;
+        PlaybackTrace.log("player", playbackTrace.current(),
+                "skip-kernel-fallback stage=%s errorCode=%s", failure.stage().label(), failure.errorCode());
+        return false;
+    }
+
     private boolean fallbackPlayback(PlaybackException e) {
         if (engine == null) return false;
         if (retryMpvGpuCopyFailure(e)) return true;
@@ -9283,12 +9674,13 @@ public void resetTrack(int type) {
         App.removeCallbacks(runnable);
         localProxyRetry = 0;
         hardDecodeSwitchRetryArmed = false;
-        switchEngine(playerType, false, true, true, PlayerEngine.SOFT);
+        switchEngine(playerType, false, true, true, PlayerEngine.SOFT, "fallback-decode:" + fallbackTrigger(e));
         return true;
     }
 
     private boolean fallbackPlayer(PlaybackException e) {
         if (spec == null || spec.getUrl() == null || engine == null) return false;
+        if (!isKernelFallbackEligible(e)) return false;
         int next = nextFallbackPlayer();
         if (next == PlayerSetting.NONE) return false;
         String from = getPlayerText(playerType);
@@ -9296,8 +9688,29 @@ public void resetTrack(int type) {
         SpiderDebug.log("player", "fallback player from=%s to=%s spec=%s cause=%s", from, to, debugSpec(), causeChain(e));
         App.removeCallbacks(runnable);
         localProxyRetry = 0;
-        switchEngine(next, false, true, true, fallbackDecode(PlayerSetting.getFailureFallback(), playerType, next, engine.getDecode()));
+        switchEngine(next, false, true, true, fallbackDecode(PlayerSetting.getFailureFallback(), playerType, next, engine.getDecode()), "fallback-kernel:" + fallbackTrigger(e));
         return true;
+    }
+
+    /**
+     * 把触发回退的异常归成短标签，让 {@code cause=} 直接回答“为什么换的”。
+     * 保留 errorCode 数值，因为同一标签下不同 code 的处置不同（例如解码失败与超时）。
+     */
+    private static String fallbackTrigger(PlaybackException e) {
+        if (e == null) return "unknown";
+        String label = switch (e.errorCode) {
+            case PlaybackException.ERROR_CODE_TIMEOUT -> "timeout";
+            case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "decoder-init";
+            case PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED -> "decoder-query";
+            case PlaybackException.ERROR_CODE_DECODING_FAILED -> "decoding";
+            case PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "format-unsupported";
+            case PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED -> "video-frame";
+            case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "http-status";
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "network-connect";
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "network-timeout";
+            default -> "code-" + e.errorCode;
+        };
+        return label;
     }
 
     private boolean ensurePlayerAvailableForPlayback() {
@@ -9309,7 +9722,7 @@ public void resetTrack(int type) {
             return false;
         }
         logUnavailablePlayer(from, next);
-        switchEngine(next, false, false, true);
+        switchEngine(next, false, false, true, engine == null ? PlayerEngine.HARD : engine.getDecode(), "kernel-unavailable");
         return false;
     }
 

@@ -38,6 +38,7 @@ on:
 
 permissions:
   contents: write
+  packages: write # 👈 新增：允许推送包到 GHCR
 
 concurrency:
   group: android-release-update-channel
@@ -243,8 +244,8 @@ jobs:
           OCI_METADATA_FILE: build/oci-metadata.json
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           OCI_REPOSITORY: ${{ vars.OCI_REPOSITORY }}
-          OCI_USERNAME: ${{ secrets.OCI_USERNAME }}
-          OCI_TOKEN: ${{ secrets.OCI_TOKEN }}
+          OCI_USERNAME: ${{ github.actor }}           # 👈 已修改
+          OCI_TOKEN: ${{ secrets.GITHUB_TOKEN }}      # 👈 已修改
         run: bash .github/scripts/publish-oci-apks.sh
 
       - name: Report OCI publish failure

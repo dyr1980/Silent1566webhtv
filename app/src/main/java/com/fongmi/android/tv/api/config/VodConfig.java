@@ -28,6 +28,7 @@ import com.fongmi.android.tv.setting.InterfaceFailoverState;
 import com.fongmi.android.tv.setting.InterfaceOrderStore;
 import com.fongmi.android.tv.setting.GroupRuleConfig;
 import com.fongmi.android.tv.setting.Setting;
+import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.UrlUtil;
@@ -38,7 +39,6 @@ import com.github.catvod.bean.Proxy;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Json;
 import com.google.gson.JsonObject;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -173,12 +173,42 @@ public class VodConfig extends BaseConfig {
     @Override
     protected void load(Config config) throws Throwable {
         // 猫源填的是 bundle 地址（.js.md5），要先在本机把 Node 服务跑起来，再读它的 /config
-        String url = CatSource.isBundle(config.getUrl()) ? CatSource.serve(config.getUrl()) : UrlUtil.convert(config.getUrl());
-        String json = Decoder.getJson(url, TAG);
+        String url;
+        String json;
+        if (isOriginPrivateLoad() && !CatSource.isBundle(config.getUrl()) && isLocalConfig(config.getUrl())) {
+            // 原源 worker 禁主 Server，file:// 不能经 Server 转 HTTP：直接在私有进程内只读原文件。
+            java.io.File file;
+            try { file = new java.io.File(java.net.URI.create(config.getUrl())); }
+            catch (IllegalArgumentException legacy) { file = com.github.catvod.utils.Path.local(config.getUrl()); }
+            if (!file.isFile()) throw new java.io.FileNotFoundException(config.getUrl());
+            url = file.toURI().toString();
+            json = com.github.catvod.utils.Path.read(file);
+        } else {
+            url = CatSource.isBundle(config.getUrl()) ? CatSource.serve(config.getUrl()) : UrlUtil.convert(config.getUrl());
+            json = Decoder.getJson(url, TAG);
+        }
         TmdbSourceCredentialIngress.Ingress ingress = TmdbSourceCredentialIngress.extractRootAndStrip(json);
         checkJson(config, CatSource.normalize(url, Json.parse(ingress.getSanitizedJson())));
         if (!isLoaded()) throw new Exception("VOD sites is empty");
         acceptSubscriptionCredential(ingress.getCandidateKey(), config);
+    }
+
+    public void loadOriginConfig(Config origin) throws Throwable {
+        if (!com.fongmi.android.tv.playback.origin.OriginSessionBootstrap.isWorker()
+                || com.fongmi.android.tv.playback.origin.OriginSessionBootstrap.storage() == null) {
+            throw new IllegalStateException("ISOLATION_ERROR: private origin context required");
+        }
+        setOriginPrivateLoad(true);
+        config(origin);
+        beforeLoad();
+        load(origin);
+    }
+
+    private static boolean isLocalConfig(String value) {
+        if (TextUtils.isEmpty(value)) return false;
+        String trimmed = value.trim();
+        if (trimmed.startsWith("file:")) return true;
+        return !trimmed.contains("://");
     }
 
     private static void acceptSubscriptionCredential(String candidateApiKey, Config config) {
@@ -216,6 +246,15 @@ public class VodConfig extends BaseConfig {
         return !getSites().isEmpty();
     }
 
+    /** 原源 worker 专用：私有加载模式，禁主 Server／失败切换／主进程副作用。 */
+    public static void setOriginPrivateLoad(boolean enabled) {
+        BaseConfig.setOriginPrivateLoad(enabled);
+    }
+
+    public static boolean isOriginPrivateLoad() {
+        return BaseConfig.isOriginPrivateLoad();
+    }
+
     @Override
     protected void beforeLoad() {
         CspWarmup.reset();
@@ -223,6 +262,7 @@ public class VodConfig extends BaseConfig {
 
     @Override
     protected void onLoadSuccess() {
+        if (isOriginPrivateLoad()) return;
         CspWarmup.schedule("vod-config-loaded");
         InterfaceAdRuleLearningService.schedule(getConfig().getDesc(), getConfig().getUrl(), getAds(), getRules());
     }
@@ -262,6 +302,11 @@ public class VodConfig extends BaseConfig {
     void onConfigFailure(Config config, Callback callback, Throwable error) {
         FailoverRound current = failoverRound;
         String message = Notify.getError(R.string.error_config_get, error);
+        // 原源私有加载绝不接管当前配置的失败切换：加载失败就是 CONFIG_LOAD_FAILED。
+        if (isOriginPrivateLoad()) {
+            App.post(() -> callback.error(message));
+            return;
+        }
         if (current != null && callback == current.attemptCallback) {
             current.lastError = message;
             App.post(() -> onAttemptFailure(current));
@@ -274,21 +319,20 @@ public class VodConfig extends BaseConfig {
             return;
         }
 
-        List<Config> configs = InterfaceOrderStore.sortVodConfigs(Config.getAll(VOD));
         String originUrl = config.getUrl();
-        int index = indexOfUrl(configs, originUrl);
-        int limit = InterfaceFailoverPolicy.fallbackLimit(configs.size());
+        List<String> addresses = config.getUrls();
+        int limit = InterfaceFailoverPolicy.fallbackLimit(addresses.size());
         List<Config> remaining = new ArrayList<>();
-        for (int i = Math.max(index + 1, 0); i < configs.size() && remaining.size() < limit; i++) {
-            Config candidate = configs.get(i);
-            if (!TextUtils.equals(candidate.getUrl(), originUrl)) remaining.add(candidate);
+        for (String address : addresses) {
+            if (remaining.size() >= limit || TextUtils.equals(address, originUrl)) continue;
+            remaining.add(copyWithUrl(config, address));
         }
         if (remaining.isEmpty()) {
             App.post(() -> callback.error(message));
             return;
         }
 
-        FailoverRound round = new FailoverRound(config.getDesc(), remaining, callback, message,
+        FailoverRound round = new FailoverRound(config, config.getDesc(), remaining, callback, message,
                 new InterfaceFailoverState(mode, originUrl, urls(remaining)));
         failoverRound = round;
         if (InterfaceFailoverPolicy.isConfirm(mode)) {
@@ -387,7 +431,7 @@ public class VodConfig extends BaseConfig {
         CharSequence[] labels = new CharSequence[round.candidates.size()];
         for (int i = 0; i < labels.length; i++) labels[i] = round.candidates.get(i).getDesc();
         final int[] selected = {0};
-        AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
+        AlertDialog dialog = new WebHtvAlertDialogBuilder(activity)
                 .setTitle(R.string.interface_failover_title)
                 .setMessage(ResUtil.getString(R.string.interface_failover_message, round.originDesc))
                 .setSingleChoiceItems(labels, 0, (dialog1, which) -> selected[0] = which)
@@ -434,6 +478,11 @@ public class VodConfig extends BaseConfig {
 
     private void finishSuccess(FailoverRound round) {
         if (failoverRound != round) return;
+        Config loaded = getConfig();
+        if (loaded != null && round.origin != null && loaded.getId() == round.origin.getId()) {
+            round.origin.url(loaded.getUrl()).update();
+            config(round.origin);
+        }
         failoverRound = null;
         super.postEvent();
         ConfigEvent.vod();
@@ -463,11 +512,6 @@ public class VodConfig extends BaseConfig {
         if (dialog != null) App.post(dialog::dismiss);
     }
 
-    private int indexOfUrl(List<Config> configs, String url) {
-        for (int i = 0; i < configs.size(); i++) if (TextUtils.equals(configs.get(i).getUrl(), url)) return i;
-        return -1;
-    }
-
     private List<String> urls(List<Config> configs) {
         List<String> urls = new ArrayList<>();
         for (Config config : configs) urls.add(config.getUrl());
@@ -479,18 +523,26 @@ public class VodConfig extends BaseConfig {
         return null;
     }
 
+    private Config copyWithUrl(Config source, String url) {
+        Config copy = Config.objectFrom(source.toString());
+        copy.setUrl(url);
+        return copy;
+    }
+
     private static final class FailoverRound {
 
         private final String originDesc;
+        private final Config origin;
         private final List<Config> candidates;
         private final Callback callback;
         private final InterfaceFailoverState state;
         private String lastError;
         private Callback attemptCallback;
 
-        private FailoverRound(String originDesc, List<Config> candidates, Callback callback, String lastError,
+        private FailoverRound(Config origin, String originDesc, List<Config> candidates, Callback callback, String lastError,
                               InterfaceFailoverState state) {
             this.originDesc = originDesc;
+            this.origin = origin;
             this.candidates = candidates;
             this.callback = callback;
             this.lastError = lastError;
@@ -645,7 +697,11 @@ public class VodConfig extends BaseConfig {
     }
 
     public Site getSite(String key) {
-        return getSites().stream().filter(item -> item.getKey().equals(key)).findFirst().orElse(new Site());
+        Site exact = getSites().stream().filter(item -> item.getKey().equals(key)).findFirst().orElse(null);
+        if (exact != null) return exact;
+        // Following and history identities intentionally normalize source keys to lowercase. Preserve
+        // compatibility with saved routes when a current configuration changes only key case.
+        return getSites().stream().filter(item -> item.getKey().equalsIgnoreCase(key)).findFirst().orElse(new Site());
     }
 
     private void setParse(Config config, Parse parse, boolean save) {

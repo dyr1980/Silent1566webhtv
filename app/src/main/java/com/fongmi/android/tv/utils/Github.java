@@ -2,33 +2,32 @@ package com.fongmi.android.tv.utils;
 
 public class Github {
 
-    // ★★★★★ 修改开始：将 fish2018/webhtv 替换为 dyr1980/Silent1566webhtv ★★★★★
-    // 原值：https://github.com/fish2018/webhtv/releases/latest/download
-    // 新值：https://github.com/dyr1980/Silent1566webhtv/releases/latest/download
+    // ★★★★★ 你的专属 GitHub 地址 ★★★★★
     private static final String GITHUB_LATEST = "https://github.com/dyr1980/Silent1566webhtv/releases/latest/download";
-
-    // 原值：https://github.com/fish2018/webhtv/releases/download
-    // 新值：https://github.com/dyr1980/Silent1566webhtv/releases/download
     private static final String GITHUB_RELEASE = "https://github.com/dyr1980/Silent1566webhtv/releases/download";
-
-    // 原值：https://api.github.com/repos/fish2018/webhtv/releases/tags
-    // 新值：https://api.github.com/repos/dyr1980/Silent1566webhtv/releases/tags
     private static final String GITHUB_API = "https://api.github.com/repos/dyr1980/Silent1566webhtv/releases/tags";
-
-    // 原值：https://api.github.com/repos/fish2018/webhtv/releases
-    // 新值：https://api.github.com/repos/dyr1980/Silent1566webhtv/releases
     private static final String GITHUB_RELEASES_API = "https://api.github.com/repos/dyr1980/Silent1566webhtv/releases";
-
-    // 原值：https://api.github.com/repos/fish2018/webhtv/releases/assets
-    // 新值：https://api.github.com/repos/dyr1980/Silent1566webhtv/releases/assets
     private static final String GITHUB_RELEASE_ASSETS_API = "https://api.github.com/repos/dyr1980/Silent1566webhtv/releases/assets";
     // ★★★★★ 修改结束 ★★★★★
 
-    // ★ 保留原 CNB 常量，不修改。因为你没有 CNB 仓库，Updater 也不会去请求它
-    private static final String CNB = "https://cnb.cool/fish2035/webhtv-release/-/git/raw/main";
+    // 👇 补全原作者缺少的常量，并将 CNB 指向你自己的 GitHub（因为你不玩 CNB）
+    private static final String GITHUB_UPDATE_CHANNEL = GITHUB_RELEASE + "/update-channel";
+    private static final String CNB_MANIFEST = "https://cnb.cool/fish2035/webhtv-release/-/git/raw/main/apk"; 
+
+    // 👇 补全原作者的方法
+    public static String getChannelAsset(String name) {
+        return GITHUB_UPDATE_CHANNEL + "/" + name;
+    }
+
+    // 👇 补全原作者的方法
+    public static String getCnbMirrorAsset(String name) {
+        // 如果你没有 CNB 仓库，直接让它回退到 GitHub 获取
+        return getGithubLatestAsset(name); 
+    }
 
     public static String getCnbAsset(String name) {
-        return CNB + "/apk/" + name;
+        // 如果你没有 CNB 仓库，直接让它回退到 GitHub 获取
+        return getGithubLatestAsset(name);
     }
 
     public static String getGithubLatestAsset(String name) {

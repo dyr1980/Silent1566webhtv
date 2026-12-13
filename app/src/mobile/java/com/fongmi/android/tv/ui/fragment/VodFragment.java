@@ -428,10 +428,26 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         if (event.type() == ConfigEvent.Type.VOD) setLogo();
     }
 
+    /**
+     * 状态浮层只能被「又一次启动 / 点重试」收掉，而配置可能在别的路径上变得可用：
+     * 恢复备份、远程指令切换接口、设置页切换接口、接收推送接口。这些路径发的是
+     * {@link RefreshEvent#home()} 而不是 StateEvent，于是用户在这些页面上操作完回到首页，
+     * 首页仍顶着那张状态卡，**必须杀进程冷启动才恢复**（用户反馈的"杀进程后重进才行"）。
+     *
+     * <p>这里把「配置真的可用了」当成收卡的唯一判据：HOME 刷新意味着本 Fragment 马上会
+     * 重新加载首页内容，此时若还处在空态/错误态就直接收起，不依赖任何调用方记得收。
+     */
+    private void dismissStateIfConfigured() {
+        if (mBinding.state.getVisibility() != View.VISIBLE) return;
+        if (VodConfig.get().getSites().isEmpty()) return;
+        hideState();
+    }
+
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onRefreshEvent(RefreshEvent event) {
         switch (event.getType()) {
             case HOME:
+                dismissStateIfConfigured();
                 if (mWeb != null && mWeb.isVisible()) {
                     Site home = getHome();
                     WebHomeChromeStartup.remember(getConfig(), home);
@@ -460,12 +476,66 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     public void onStateEvent(StateEvent event) {
         switch (event.type()) {
             case EMPTY:
+                // 空态：确实没有内容（与"加载失败"是两件事）。
+                // 改动前这里只 hideProgress()，于是首页同样是一片空白。
                 hideProgress();
+                showEmpty();
                 break;
             case PROGRESS:
+                hideState();
                 showProgress();
                 break;
+            case CONTENT:
+                hideState();
+                break;
+            case ERROR:
+                // 失败不接管整屏：全屏错误态会把顶栏（含内容源切换）一起盖掉，用户既切不了源
+                // 也进不去设置，而吐司几秒后消失，页面上没有任何恢复入口。这里只收起转圈与
+                // 浮层、回到原生首页，失败原因由吐司提示。
+                hideProgress();
+                hideState();
+                showNativeContent();
+                break;
+            case NO_CONFIG:
+                // 还没配接口：不是失败，所以不给"重试"（它永远不会成功），也不接管首页——
+                // 收起状态浮层回到原生内容态，底部导航照常可用；添加接口走既有的
+                // 「设置 → 点播」管理面板。
+                hideProgress();
+                showNoConfig();
+                break;
         }
+    }
+
+    /**
+     * 显示空态：设计文档 §9.9 要求「标题 + 解释 + 一个主动作」。
+     *
+     * <p>它表达的是"确实没有内容"：标题不用错误色，也没有失败原因。主动作复用
+     * {@link #homeContent()}。
+     */
+    private void showEmpty() {
+        mBinding.state.setVisibility(View.VISIBLE);
+        mBinding.state.setEmptyContent(
+                R.string.home_empty_title,
+                R.string.home_empty_description,
+                R.string.home_empty_action,
+                view -> homeContent());
+        mBinding.state.showEmpty();
+    }
+
+    /**
+     * 还没配接口：这不是失败，也不该由本 Fragment 独占整屏。
+     *
+     * <p>配置为空时首页仍然是"正常首页"：底部导航（点播/设置）照常可用，只是没有内容。
+     * 状态浮层只留给"确实没有内容"（EMPTY），不用来接管配置加载失败。
+     */
+    private void showNoConfig() {
+        hideState();
+        showNativeContent();
+    }
+
+    /** 收起状态浮层，回到正常内容。 */
+    private void hideState() {
+        mBinding.state.setVisibility(View.GONE);
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)

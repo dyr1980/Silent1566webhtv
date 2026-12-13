@@ -85,9 +85,6 @@ android {
     }
 
     // ★★★★★ 关键修复：在编译期排除已不适用于当前代码的测试类 ★★★★★
-    // 之前的 testOptions.unitTests.all { exclude '**/xxx.class' } 只能过滤"运行"，
-    // 无法阻止"编译"。这里改成 sourceSets 的排除，编译阶段就不会再编译它们。
-    // 将来恢复 Beta/CNB 时，把这一段整个删掉即可。
     sourceSets {
         test {
             java {
@@ -180,6 +177,8 @@ dependencies {
     implementation project(':chaquo')
     implementation project(':nodejs')
     implementation project(':quickjs')
+    implementation libs.quickjs.android // 👈 已新增：补全 QuickJS Android 依赖
+    implementation libs.quickjs.java    // 👈 已新增：补全 QuickJS Java 依赖
     implementation libs.appcompat
     implementation libs.lifecycle.service
     implementation libs.media

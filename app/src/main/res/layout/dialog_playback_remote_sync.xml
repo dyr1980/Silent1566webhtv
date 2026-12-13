@@ -25,7 +25,7 @@
             android:layout_marginEnd="16dp"
             android:layout_weight="1"
             android:text="@string/playback_remote_sync"
-            android:textColor="?attr/colorOnSurface"
+            android:textColor="@color/black"
             android:textSize="20sp"
             android:textStyle="bold" />
 
@@ -48,7 +48,7 @@
         android:id="@+id/summary"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textColor="#5F6368"
         android:textSize="13sp" />
 
     <com.fongmi.android.tv.ui.custom.CustomNestedScrollView
@@ -80,7 +80,7 @@
                     android:paddingTop="28dp"
                     android:paddingBottom="28dp"
                     android:text="@string/playback_remote_sync_empty"
-                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textColor="#5F6368"
                     android:textSize="14sp" />
 
                 <androidx.appcompat.widget.LinearLayoutCompat
@@ -111,7 +111,7 @@
                         android:layout_marginEnd="12dp"
                         android:layout_weight="1"
                         android:text="@string/playback_remote_sync_edit"
-                        android:textColor="?attr/colorOnSurface"
+                        android:textColor="@color/black"
                         android:textSize="16sp"
                         android:textStyle="bold" />
 
@@ -136,9 +136,9 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:hint="@string/playback_remote_sync_name"
-                    app:boxBackgroundColor="?attr/colorSurfaceContainerHighest"
-                    app:boxStrokeColor="?attr/colorOutline"
-                    app:hintTextColor="?attr/colorOnSurfaceVariant">
+                    app:boxBackgroundColor="@color/white"
+                    app:boxStrokeColor="@color/dialog_outlined_button_stroke"
+                    app:hintTextColor="#5F6368">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/name"
@@ -150,8 +150,8 @@
                         android:scrollHorizontally="true"
                         android:selectAllOnFocus="false"
                         android:singleLine="true"
-                        android:textColor="?attr/colorOnSurface"
-                        android:textColorHint="?attr/colorOnSurfaceVariant" />
+                        android:textColor="@color/black"
+                        android:textColorHint="#666666" />
 
                 </com.google.android.material.textfield.TextInputLayout>
 
@@ -161,9 +161,9 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:hint="@string/playback_remote_sync_url"
-                    app:boxBackgroundColor="?attr/colorSurfaceContainerHighest"
-                    app:boxStrokeColor="?attr/colorOutline"
-                    app:hintTextColor="?attr/colorOnSurfaceVariant">
+                    app:boxBackgroundColor="@color/white"
+                    app:boxStrokeColor="@color/dialog_outlined_button_stroke"
+                    app:hintTextColor="#5F6368">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/url"
@@ -175,8 +175,8 @@
                         android:scrollHorizontally="true"
                         android:selectAllOnFocus="false"
                         android:singleLine="true"
-                        android:textColor="?attr/colorOnSurface"
-                        android:textColorHint="?attr/colorOnSurfaceVariant" />
+                        android:textColor="@color/black"
+                        android:textColorHint="#666666" />
 
                 </com.google.android.material.textfield.TextInputLayout>
 
@@ -186,9 +186,9 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:hint="@string/playback_remote_sync_token_optional"
-                    app:boxBackgroundColor="?attr/colorSurfaceContainerHighest"
-                    app:boxStrokeColor="?attr/colorOutline"
-                    app:hintTextColor="?attr/colorOnSurfaceVariant">
+                    app:boxBackgroundColor="@color/white"
+                    app:boxStrokeColor="@color/dialog_outlined_button_stroke"
+                    app:hintTextColor="#5F6368">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/token"
@@ -200,8 +200,8 @@
                         android:scrollHorizontally="true"
                         android:selectAllOnFocus="false"
                         android:singleLine="true"
-                        android:textColor="?attr/colorOnSurface"
-                        android:textColorHint="?attr/colorOnSurfaceVariant" />
+                        android:textColor="@color/black"
+                        android:textColorHint="#666666" />
 
                 </com.google.android.material.textfield.TextInputLayout>
 
@@ -230,9 +230,9 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:hint="@string/playback_webhook_site_keys"
-                        app:boxBackgroundColor="?attr/colorSurfaceContainerHighest"
-                        app:boxStrokeColor="?attr/colorOutline"
-                        app:hintTextColor="?attr/colorOnSurfaceVariant">
+                        app:boxBackgroundColor="@color/white"
+                        app:boxStrokeColor="@color/dialog_outlined_button_stroke"
+                        app:hintTextColor="#5F6368">
 
                         <com.google.android.material.textfield.TextInputEditText
                             android:id="@+id/siteKeys"
@@ -244,8 +244,8 @@
                             android:scrollHorizontally="true"
                             android:selectAllOnFocus="false"
                             android:singleLine="true"
-                            android:textColor="?attr/colorOnSurface"
-                            android:textColorHint="?attr/colorOnSurfaceVariant" />
+                            android:textColor="@color/black"
+                            android:textColorHint="#666666" />
 
                     </com.google.android.material.textfield.TextInputLayout>
 
@@ -261,9 +261,9 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:hint="@string/playback_remote_sync_interval"
-                            app:boxBackgroundColor="?attr/colorSurfaceContainerHighest"
-                            app:boxStrokeColor="?attr/colorOutline"
-                            app:hintTextColor="?attr/colorOnSurfaceVariant">
+                            app:boxBackgroundColor="@color/white"
+                            app:boxStrokeColor="@color/dialog_outlined_button_stroke"
+                            app:hintTextColor="#5F6368">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/interval"
@@ -274,8 +274,8 @@
                                 android:inputType="number"
                                 android:selectAllOnFocus="true"
                                 android:singleLine="true"
-                                android:textColor="?attr/colorOnSurface"
-                                android:textColorHint="?attr/colorOnSurfaceVariant" />
+                                android:textColor="@color/black"
+                                android:textColorHint="#666666" />
 
                         </com.google.android.material.textfield.TextInputLayout>
 
@@ -286,9 +286,9 @@
                             android:layout_marginStart="8dp"
                             android:layout_weight="1"
                             android:hint="@string/playback_remote_sync_max_items"
-                            app:boxBackgroundColor="?attr/colorSurfaceContainerHighest"
-                            app:boxStrokeColor="?attr/colorOutline"
-                            app:hintTextColor="?attr/colorOnSurfaceVariant">
+                            app:boxBackgroundColor="@color/white"
+                            app:boxStrokeColor="@color/dialog_outlined_button_stroke"
+                            app:hintTextColor="#5F6368">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/maxItems"
@@ -299,8 +299,8 @@
                                 android:inputType="number"
                                 android:selectAllOnFocus="true"
                                 android:singleLine="true"
-                                android:textColor="?attr/colorOnSurface"
-                                android:textColorHint="?attr/colorOnSurfaceVariant" />
+                                android:textColor="@color/black"
+                                android:textColorHint="#666666" />
 
                         </com.google.android.material.textfield.TextInputLayout>
 
@@ -312,7 +312,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:text="@string/playback_remote_sync_startup"
-                        android:textColor="?attr/colorOnSurface" />
+                        android:textColor="@color/black" />
 
                 </androidx.appcompat.widget.LinearLayoutCompat>
 
@@ -340,10 +340,10 @@
             android:minHeight="40dp"
             android:minWidth="0dp"
             android:text="@string/setting_delete"
-            android:textColor="?attr/colorError"
+            android:textColor="#B3261E"
             android:visibility="gone"
             app:backgroundTint="@color/dialog_outlined_button_bg"
-            app:strokeColor="?attr/colorOutline" />
+            app:strokeColor="@color/dialog_outlined_button_stroke" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/negative"
@@ -356,7 +356,7 @@
             android:text="@string/dialog_negative"
             android:textColor="@color/dialog_outlined_button_text"
             app:backgroundTint="@color/dialog_outlined_button_bg"
-            app:strokeColor="?attr/colorOutline" />
+            app:strokeColor="@color/dialog_outlined_button_stroke" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/positive"
@@ -369,9 +369,7 @@
             android:minWidth="0dp"
             android:text="@string/dialog_positive"
             android:textColor="@color/dialog_primary_button_text"
-            app:backgroundTint="@color/dialog_primary_button_bg"
-            app:strokeWidth="@dimen/webhtv_focus_ring_width"
-            app:strokeColor="@color/focus_ring_primary_container" />
+            app:backgroundTint="@color/dialog_primary_button_bg" />
 
     </androidx.appcompat.widget.LinearLayoutCompat>
 

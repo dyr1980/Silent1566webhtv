@@ -21,13 +21,11 @@ import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.widget.LinearLayoutCompat;
-import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.fragment.app.Fragment;
-import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.media3.common.C;
@@ -63,29 +61,21 @@ import com.fongmi.android.tv.impl.LiveListener;
 import com.fongmi.android.tv.impl.PassListener;
 import com.fongmi.android.tv.model.LiveViewModel;
 import com.fongmi.android.tv.player.PlayerHelper;
-import com.fongmi.android.tv.player.LiveSourceFallbackPolicy;
 import com.fongmi.android.tv.player.PlayerManager;
 import com.fongmi.android.tv.player.Source;
-import com.fongmi.android.tv.player.VideoAspectMode;
 import com.fongmi.android.tv.playback.PlaybackOrientation;
 import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.setting.LiveEpgSetting;
 import com.fongmi.android.tv.setting.LiveSetting;
-import com.fongmi.android.tv.setting.PlayerButtonSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.CustomCspSetting;
-import com.fongmi.android.tv.setting.Setting;
-import com.fongmi.android.tv.theme.LiveListScrim;
-import com.fongmi.android.tv.theme.PlaybackMenuScrim;
 import com.fongmi.android.tv.ui.adapter.ChannelAdapter;
-import com.fongmi.android.tv.ui.helper.PipExitDecision;
 import com.fongmi.android.tv.ui.adapter.EpgDataAdapter;
 import com.fongmi.android.tv.ui.adapter.GroupAdapter;
 import com.fongmi.android.tv.ui.custom.CustomKeyDown;
 import com.fongmi.android.tv.ui.custom.CustomSeekView;
 import com.fongmi.android.tv.ui.custom.PlayerOsdController;
 import com.fongmi.android.tv.ui.dialog.CastDialog;
-import com.fongmi.android.tv.ui.dialog.PlaybackSpeedDialog;
 import com.fongmi.android.tv.ui.dialog.HistoryDialog;
 import com.fongmi.android.tv.ui.dialog.InfoDialog;
 import com.fongmi.android.tv.ui.dialog.LiveControlDialog;
@@ -109,20 +99,14 @@ import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
 
 public class LiveActivity extends PlaybackActivity implements CustomKeyDown.Listener, TrackDialog.Listener, Biometric.Callback, PassListener, ConfigListener, LiveListener, GroupAdapter.OnClickListener, ChannelAdapter.OnClickListener, EpgDataAdapter.OnClickListener, CastDialog.Listener, InfoDialog.Listener, LiveControlDialog.Listener, LiveEpgDialog.Listener {
 
     private static final int LIVE_PIP_WIDTH = 16;
     private static final int LIVE_PIP_HEIGHT = 9;
-    private static final long PLAYBACK_END_RETRY_DELAY = 500;
-    private static final long LIVE_BUFFERING_TIMEOUT = 15000;
     private static final String ORIENTATION_TAG = "LiveOrientation";
-    // 👇 保留你的电视端专属隐藏时间
-    private static final long INTERVAL_LIVE_TV_HIDE = 15000L;
 
     private ActivityLiveBinding mBinding;
     private ChannelAdapter mChannelAdapter;
@@ -135,7 +119,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private PlayerOsdController mOsd;
     private Result mPendingStartResult;
     private List<Group> mHides;
-    private Map<String, View> mActionButtons;
     private String mPlaybackKey;
     private String mPendingReloadUrl;
     private String mPendingReloadMsg;
@@ -144,18 +127,9 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private Runnable mR1;
     private Runnable mR2;
     private Runnable mR3;
-    private Runnable mEndRetry;
-    private Runnable mBufferingTimeout;
     private boolean rotate;
-    private boolean livePortraitFullscreen;
     private int count;
-    private boolean mFailedThisSession;
-    // 👇 融合原作者的防死循环换线变量
-    private int mLineFallbackAnchor = -1;
-    private boolean mLineFallbackExhausted;
     private PiP mPiP;
-    private boolean mKeepPlaybackAfterPipExit;
-    private OneShotPreDrawListener pipEntryListener;
     private boolean liveMenuRendered;
     private Boolean embeddedUiMode;
     private Channel lastLineClickChannel;
@@ -165,12 +139,10 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private boolean pendingShowProgram;
     private boolean playbackCatchup;
     private boolean liveMenuOverlay;
-    private boolean pipEntryPending;
     private VideoSize videoSize;
     private int groupBasePaddingBottom;
     private int channelBasePaddingBottom;
     private int epgBasePaddingBottom;
-    private int statusBarInset;
 
     public static void start(Context context) {
         context.startActivity(new Intent(context, LiveActivity.class).putExtra("empty", LiveConfig.isEmpty()));
@@ -257,11 +229,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     @Override
-    protected boolean shouldAutoPlay() {
-        return true;
-    }
-
-    @Override
     protected void onCreate(Bundle savedInstanceState) {
         requestOrientation("launch", getLaunchOrient());
         super.onCreate(savedInstanceState);
@@ -271,7 +238,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     @Override
     protected void initView(Bundle savedInstanceState) {
         super.initView(savedInstanceState);
-        applyPlaybackOverlay();
         mKeyDown = CustomKeyDown.create(this, mBinding.exo);
         captureLiveListBasePadding();
         setupWindowInsets();
@@ -282,9 +248,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mHides = new ArrayList<>();
         mR1 = this::hideControl;
         mR2 = this::setTraffic;
-        mBufferingTimeout = this::onBufferingTimeout; // 👈 采用原作者的超时处理
         mR3 = this::hideInfo;
-        mEndRetry = this::checkNext;
         mPiP = new PiP();
         setRecyclerView();
         mOsd = new PlayerOsdController(mBinding.osd.getRoot(), mBinding.osd.osdTopLeft, mBinding.osd.osdTopRight, mBinding.osd.osdBottomLeft, mBinding.osd.osdBottomRight, mBinding.osd.osdDiagnostics, mBinding.osd.osdMiniProgress, new PlayerOsdController.Source() {
@@ -297,25 +261,11 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
             public String getTitle() {
                 return mChannel == null ? "" : mChannel.getName();
             }
-
-            @Override
-            public boolean isFullscreen() {
-                return !isEmbeddedLiveUi() && !isInPictureInPictureMode();
-            }
         }, 12f);
         setVideoView();
         setNavigation();
         setViewModel();
         applyPadLiveMode();
-        setupActionButtons(); // 👈 融合原作者：播放器按钮配置
-        mBinding.exo.post(() -> applyLiveResizeMode(LiveSetting.getScale()));
-    }
-
-    private void applyPlaybackOverlay() {
-        mBinding.control.getRoot().setBackgroundResource(R.color.transparent);
-        // 👈 融合原作者：高级主题遮罩
-        if (Setting.isPlaybackOverlayEnabled()) mBinding.control.bottom.setBackground(PlaybackMenuScrim.create(this));
-        else mBinding.control.bottom.setBackgroundResource(R.color.transparent);
     }
 
     @Override
@@ -330,7 +280,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mBinding.control.prev.setOnClickListener(view -> prevChannel());
         mBinding.control.right.lock.setOnClickListener(view -> onLock());
         mBinding.control.right.rotate.setOnClickListener(view -> onRotate());
-        mBinding.control.right.pip.setOnClickListener(view -> onPiP());
         mBinding.control.action.text.setOnClickListener(this::onTrack);
         mBinding.control.action.audio.setOnClickListener(this::onTrack);
         mBinding.control.action.video.setOnClickListener(this::onTrack);
@@ -343,7 +292,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mBinding.control.action.across.setOnClickListener(view -> onAcross());
         mBinding.control.action.change.setOnClickListener(view -> onChange());
         mBinding.control.action.player.setOnClickListener(view -> onPlayerKernel());
-        mBinding.control.action.player.setOnLongClickListener(view -> onPlayerKernelLong());
+        mBinding.control.action.player.setOnLongClickListener(view -> onChooseLong());
         mBinding.control.action.decode.setOnClickListener(view -> onDecode());
         mBinding.control.action.playParams.setOnClickListener(view -> onPlayParams());
         mBinding.control.action.text.setOnLongClickListener(view -> onTextLong());
@@ -396,7 +345,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void setupWindowInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(mBinding.getRoot(), (view, insets) -> {
-            updateStatusBarInset(insets);
             updateLiveListBottomInset(insets);
             return insets;
         });
@@ -435,35 +383,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mBinding.control.action.player.setText(player().getPlayerText());
     }
 
-    // 👈 融合原作者：播放器按钮配置
-    private void setupActionButtons() {
-        mActionButtons = new HashMap<>();
-        addActionButton(PlayerButtonSetting.PLAYER, mBinding.control.action.player);
-        addActionButton(PlayerButtonSetting.DECODE, mBinding.control.action.decode);
-        addActionButton(PlayerButtonSetting.PLAY_PARAMS, mBinding.control.action.playParams);
-        addActionButton(PlayerButtonSetting.SPEED, mBinding.control.action.speed);
-        addActionButton(PlayerButtonSetting.SCALE, mBinding.control.action.scale);
-        addActionButton(PlayerButtonSetting.CHANGE, mBinding.control.action.change);
-        addActionButton(PlayerButtonSetting.TEXT, mBinding.control.action.text);
-        addActionButton(PlayerButtonSetting.AUDIO, mBinding.control.action.audio);
-        addActionButton(PlayerButtonSetting.VIDEO, mBinding.control.action.video);
-        PlayerButtonSetting.applyOrder(mBinding.control.action.container, mActionButtons);
-    }
-
-    private void addActionButton(String id, View view) {
-        mActionButtons.put(id, view);
-    }
-
-    private void applyActionButtonVisibility() {
-        if (mActionButtons == null) return;
-        mBinding.control.action.player.setVisibility(View.VISIBLE);
-        mBinding.control.action.decode.setVisibility(View.VISIBLE);
-        mBinding.control.action.playParams.setVisibility(View.VISIBLE);
-        mBinding.control.action.scale.setVisibility(View.VISIBLE);
-        mBinding.control.action.change.setVisibility(View.VISIBLE);
-        PlayerButtonSetting.applyVisibility(mActionButtons);
-    }
-
     private void setScale(int scale) {
         LiveSetting.putScale(scale);
         applyLiveResizeMode(scale);
@@ -485,9 +404,8 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         int parentHeight = mBinding.video.getHeight();
         if (parentWidth <= 0 || parentHeight <= 0) return;
         FrameLayout.LayoutParams params = getPlayerLayoutParams();
-        float viewportRatio = (float) parentWidth / parentHeight;
-        float ratio = VideoAspectMode.resolve(scale, viewportRatio, PlayerSetting.getCustomAspectRatio()).targetAspectRatio();
-        if (ratio > 0f) {
+        if (scale == 1 || scale == 2) {
+            float ratio = scale == 1 ? 16f / 9f : 4f / 3f;
             int width = parentWidth;
             int height = Math.round(width / ratio);
             if (height > parentHeight) {
@@ -522,7 +440,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private void checkLive() {
-        if (LiveConfig.isEmpty()) {
+        if (isEmpty()) {
             LiveConfig.get().init().load(getCallback());
         } else {
             getLive();
@@ -544,28 +462,13 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private void getLive() {
-        Live live = getHome();
-        setSource(live); // 👈 融合原作者：显示当前直播源
-        if (!live.getGroups().isEmpty()) renderLive(live);
-        mViewModel.parse(live);
+        renderLive(getHome());
+        mViewModel.parse(getHome());
         showProgress();
     }
 
-    private void setSource(Live live) {
-        String name = live == null ? "" : live.getDisplayName();
-        boolean named = !name.isEmpty();
-        String label = named ? name : getString(R.string.live_control_source);
-        mBinding.control.action.source.setText(label);
-        mBinding.control.action.source.setContentDescription(named ? getString(R.string.live_control_source_named, name) : null);
-        refreshControlDialog();
-    }
-
     private void renderLive(Live live) {
-        if (live == null || live.getGroups().isEmpty()) {
-            if (LiveSetting.isSourceFallback()) startSourceFallback();
-            return;
-        }
-        if (liveMenuRendered) return;
+        if (live == null || live.getGroups().isEmpty() || liveMenuRendered) return;
         liveMenuRendered = true;
         mViewModel.parseXml(live);
         setGroup(live);
@@ -582,7 +485,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void setWidth(Live live) {
         if (isEmbeddedLiveUi()) return;
         int padding = ResUtil.dp2px(48);
-        if (live.getWidth() == 0) for (Group item : live.getGroups()) live.setWidth(Math.max(live.getWidth(), ResUtil.getTextWidth(item.getDisplayName(), 14)));
+        if (live.getWidth() == 0) for (Group item : live.getGroups()) live.setWidth(Math.max(live.getWidth(), ResUtil.getTextWidth(item.getName(), 14)));
         int width = live.getWidth() == 0 ? 0 : Math.min(live.getWidth() + padding, ResUtil.getScreenWidth() / 4);
         setWidth(mBinding.group, width);
     }
@@ -677,72 +580,8 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void onRotate() {
         Log.i(ORIENTATION_TAG, "rotate clicked embedded=" + isEmbeddedLiveUi() + " " + orientationState());
-        if (isEmbeddedLiveUi()) {
-            enterFullscreenLive();
-        } else if (ResUtil.isPad()) {
-            toggleFullscreenOrientation();
-        } else {
-            exitFullscreenLive();
-        }
-    }
-
-    private void toggleFullscreenOrientation() {
-        livePortraitFullscreen = !livePortraitFullscreen;
-        Log.i(ORIENTATION_TAG, "rotate fullscreen portrait=" + livePortraitFullscreen + " " + orientationState());
-        setR1Callback();
-        requestOrientation("rotate-fullscreen-pad", getFullscreenOrient());
-    }
-
-    private void onPiP() {
-        if (pipEntryPending || isInPictureInPictureMode()) return;
-        if (!preparePiP("panel")) return;
-        prepareLivePiPView();
-        pipEntryPending = true;
-        scheduleLivePiPEntry();
-    }
-
-    private void prepareLivePiPView() {
-        hideControl();
-        hideInfo();
-        mBinding.recycler.setVisibility(View.GONE);
-        mBinding.navigation.setVisibility(View.GONE);
-        setVideoView(true);
-        mBinding.video.requestLayout();
-    }
-
-    private void scheduleLivePiPEntry() {
-        pipEntryListener = OneShotPreDrawListener.add(mBinding.video, this::enterPreparedLivePiP);
-    }
-
-    private void enterPreparedLivePiP() {
-        pipEntryListener = null;
-        if (!pipEntryPending) return;
-        pipEntryPending = false;
-        if (isInPictureInPictureMode()) return;
-        if (isFinishing() || isDestroyed() || service() == null || !player().haveTrack(C.TRACK_TYPE_VIDEO)) {
-            restoreAfterFailedLivePiP();
-            return;
-        }
-        mPiP.update(this, mBinding.video);
-        boolean entered = mPiP.enter(this, LIVE_PIP_WIDTH, LIVE_PIP_HEIGHT, LiveSetting.getScale(), true);
-        if (!entered && !isInPictureInPictureMode()) restoreAfterFailedLivePiP();
-    }
-
-    private void restoreAfterFailedLivePiP() {
-        if (mBinding == null || isFinishing() || isDestroyed()) return;
-        setVideoView(false);
-        updateEmbeddedUiMode();
-        showControl();
-    }
-
-    private void cancelPendingLivePiP(boolean restoreUi) {
-        if (pipEntryListener != null) {
-            pipEntryListener.removeListener();
-            pipEntryListener = null;
-        }
-        if (!pipEntryPending) return;
-        pipEntryPending = false;
-        if (restoreUi && !isInPictureInPictureMode()) restoreAfterFailedLivePiP();
+        if (isEmbeddedLiveUi()) enterFullscreenLive();
+        else exitFullscreenLive();
     }
 
     private void enterFullscreenLive() {
@@ -763,7 +602,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private void exitFullscreenLive() {
-        livePortraitFullscreen = false;
         setRotate(false);
         hideInfo();
         hideControl();
@@ -776,8 +614,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private int getFullscreenOrient() {
-        if (ResUtil.isPad()) return livePortraitFullscreen ? ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
-        return PlaybackOrientation.getEnterFullscreenOrientation(player().isPortrait());
+        return ResUtil.isPad() ? ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE : PlaybackOrientation.getEnterFullscreenOrientation(player().isPortrait());
     }
 
     private int getEmbeddedOrient() {
@@ -854,19 +691,18 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private void onScale() {
+        int index = LiveSetting.getScale();
+        String[] array = ResUtil.getStringArray(R.array.select_scale);
         if (mKeyDown.getScale() != 1.0f) mKeyDown.resetScale();
-        else showResizeModeDialog(LiveSetting.getScale(), this::setScale);
+        else setScale(index == array.length - 1 ? 0 : ++index);
         setR1Callback();
     }
 
     private void onSpeed() {
         if (!player().isVod()) return;
-        PlaybackSpeedDialog.show(this, player().getSpeed(), speed -> {
-            if (!isServiceReady() || !isOwner() || !player().isVod()) return;
-            mBinding.control.action.speed.setText(player().setSpeed(speed));
-            PlayerSetting.putDefaultSpeed(player().getSpeed());
-            setR1Callback();
-        });
+        mBinding.control.action.speed.setText(player().addSpeed());
+        PlayerSetting.putDefaultSpeed(player().getSpeed());
+        setR1Callback();
     }
 
     private boolean onSpeedLong() {
@@ -920,13 +756,18 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         setDecode();
     }
 
-    private void onPlayerKernel() {
-        PlayerKernelDialog.show(this, player().getPlayerType(), this::switchPlayerKernel, this::onExternalPlayer);
-    }
-
-    private void onExternalPlayer() {
+    private void onChoose() {
         PlayerHelper.choose(this, player().getUrl(), player().getHeaders(), player().isVod(), player().getPosition(), mBinding.control.title.getText());
         setRedirect(true);
+    }
+
+    private boolean onChooseLong() {
+        onChoose();
+        return true;
+    }
+
+    private void onPlayerKernel() {
+        PlayerKernelDialog.show(this, player().getPlayerType(), this::switchPlayerKernel);
     }
 
     private void switchPlayerKernel(int type) {
@@ -934,11 +775,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         setPlayerKernel();
         setDecode();
         setR1Callback();
-    }
-
-    private boolean onPlayerKernelLong() {
-        onPlayerKernel();
-        return true;
     }
 
     private boolean onTextLong() {
@@ -956,7 +792,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         hideUI(true);
     }
 
-    // 👇 保留你的逻辑：长列表不关闭，走你的 15 秒计时
     private void hideUI(boolean syncPosition) {
         if (isEmbeddedLiveUi()) {
             keepLiveMenuVisible();
@@ -1017,7 +852,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void hideProgress() {
         mBinding.progress.getRoot().setVisibility(View.GONE);
         App.removeCallbacks(mR2);
-        Traffic.reset(mBinding.progress.traffic);
+        Traffic.reset();
     }
 
     private void showError(String text) {
@@ -1033,13 +868,12 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void showControl() {
         if (service() == null || isInPictureInPictureMode()) return;
-        setTrackVisible();
         setPlayParamsState();
         boolean embedded = isEmbeddedLiveUi();
         if (!embedded && isVisible(mBinding.recycler)) hideUI(false);
         mBinding.control.info.setVisibility(player().isEmpty() ? View.GONE : View.VISIBLE);
         mBinding.control.cast.setVisibility(View.GONE);
-        mBinding.control.right.rotate.setVisibility(isLock() ? View.GONE : View.VISIBLE);
+        mBinding.control.right.rotate.setVisibility(isLock() || isPadLiveFullscreenMode() ? View.GONE : View.VISIBLE);
         mBinding.control.center.setVisibility(isLock() ? View.GONE : View.VISIBLE);
         mBinding.control.bottom.setVisibility(isLock() ? View.GONE : View.VISIBLE);
         mBinding.control.action.getRoot().setVisibility(embedded ? View.GONE : View.VISIBLE);
@@ -1072,9 +906,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mBinding.control.action.playParams.setSelected(visible);
         mBinding.control.osdDiagnostics.setSelected(visible);
         mBinding.control.osdDiagnostics.setAlpha(visible ? 1f : 0.6f);
-        boolean entry = PlayerButtonSetting.isVisible(PlayerButtonSetting.PLAY_PARAMS) && service() != null && !player().isEmpty();
-        mBinding.control.osdDiagnostics.setVisibility(entry ? View.VISIBLE : View.GONE);
-        applyActionButtonVisibility();
     }
 
     private void showInfo() {
@@ -1100,7 +931,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private void setTraffic() {
-        Traffic.setSpeed(mBinding.progress.traffic, service() == null ? null : player());
+        Traffic.setSpeed(mBinding.progress.traffic);
         App.post(mR2, 1000);
     }
 
@@ -1110,12 +941,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void setR3Callback() {
         App.post(mR3, Constant.INTERVAL_HIDE);
-    }
-
-    // 👇 你的自定义 15 秒隐藏 UI 计时器
-    private void setUITimer() {
-        App.removeCallbacks(mR4);
-        App.post(mR4, INTERVAL_LIVE_TV_HIDE);
     }
 
     private void onToggle() {
@@ -1151,7 +976,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         });
     }
 
-    // 👇 你的逻辑：点击分组保持侧边栏 15 秒
     @Override
     public void onItemClick(Group item) {
         mGroupAdapter.setSelected(mGroup = item);
@@ -1160,7 +984,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         if (!item.isKeep() || ++count < 5 || mHides.isEmpty()) return;
         if (Biometric.enable()) Biometric.show(this);
         else PassDialog.create().show(this);
-        setUITimer(); // 重置计时器
         resetPass();
     }
 
@@ -1189,12 +1012,10 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         } else if (mGroup != null) {
             mGroup.setPosition(mChannelAdapter.setSelected(item.group(mGroup)));
             mChannel = item;
-            resetLineFallback();
             setArtwork();
             showInfo();
             hideUI(syncPosition);
             fetch();
-            setUITimer(); // 👈 你的逻辑：切台后重置计时器，不关闭侧边栏
             rememberLineClick(item);
         }
     }
@@ -1359,10 +1180,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private void fetch(EpgData item) {
-        App.removeCallbacks(mEndRetry);
         if (mChannel == null) return;
-        App.removeCallbacks(mBufferingTimeout);
-        App.post(mBufferingTimeout, LIVE_BUFFERING_TIMEOUT);
         playbackCatchup = true;
         mViewModel.getUrl(mChannel, item);
         if (service() != null) {
@@ -1373,10 +1191,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private void fetch() {
-        App.removeCallbacks(mEndRetry);
         if (mChannel == null) return;
-        App.removeCallbacks(mBufferingTimeout);
-        App.post(mBufferingTimeout, LIVE_BUFFERING_TIMEOUT);
         playbackCatchup = false;
         LiveConfig.get().setKeep(mChannel);
         mViewModel.getUrl(mChannel);
@@ -1415,11 +1230,12 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mPendingReloadMsg = null;
     }
 
-    // 👈 融合原作者：同 URL 重载失败的处理
     private void handleSameReloadUrl(String msg) {
-        if (advanceLineForFallback()) return;
-        App.removeCallbacks(mBufferingTimeout);
-        showError(msg);
+        if (mChannel != null && !mChannel.isOnly()) {
+            nextLine(true);
+        } else {
+            onError(msg);
+        }
     }
 
     private void checkControl() {
@@ -1489,27 +1305,20 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     @Override
     public void onLivePiPPanel() {
-        dismissLiveControlDialog();
-        App.post(this::onPiP, 100);
+        enterPiP("panel");
     }
 
     @Override
     public void onLiveBackgroundPanel() {
         dismissLiveControlDialog();
-        switchToAudioBackground();
+        Util.moveToBackground(this);
+        setAudioOnly(true);
     }
 
     @Override
     public void onLiveListStylePanel(boolean classic) {
         LiveSetting.putListStyleClassic(classic);
         applyLiveListStyle();
-    }
-
-    @Override
-    public void onLiveDisplayChanged() {
-        if (mOsd == null) return;
-        mOsd.setDiagnosticsVisible(PlayerSetting.isOsdDiagnostics());
-        mOsd.start();
     }
 
     @Override
@@ -1538,12 +1347,13 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
         @Override
         public void onStop() {
-            finishLivePlayback();
+            finish();
         }
 
         @Override
         public void onAudio() {
-            switchToAudioBackground();
+            Util.moveToBackground(LiveActivity.this);
+            setAudioOnly(true);
         }
     };
 
@@ -1558,29 +1368,13 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     @Override
-    protected boolean onSourceHttpError(int statusCode, String msg) {
-        if (!LiveSetting.isChange() && !LiveSetting.isSourceFallback()) return false;
-        onError(msg);
-        return true;
-    }
-
-    @Override
     protected void onError(String msg) {
-        App.removeCallbacks(mBufferingTimeout);
         Track.delete(player().getKey());
         player().resetTrack();
         player().reset();
         player().stop();
-        if (!mFailedThisSession) {
-            mFailedThisSession = true;
-            showError(msg);
-            startFlow();
-        }
-    }
-
-    // 👈 融合原作者：缓冲超时处理
-    private void onBufferingTimeout() {
-        if (!startFlow()) showError(ResUtil.getString(R.string.error_play_url));
+        showError(msg);
+        startFlow();
     }
 
     @Override
@@ -1607,15 +1401,12 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     protected void onStateChanged(int state) {
         switch (state) {
             case Player.STATE_BUFFERING:
-                mFailedThisSession = false;
                 showProgress();
                 break;
             case Player.STATE_READY:
                 hideProgress();
                 checkControl();
                 player().reset();
-                mFailedThisSession = false;
-                resetLineFallback(); // 👈 加回原作者的防死循环重置
                 break;
             case Player.STATE_ENDED:
                 checkEnded();
@@ -1641,7 +1432,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     @Override
     protected void onPlayingChanged(boolean isPlaying) {
-        if (isPlaying) App.removeCallbacks(mBufferingTimeout);
         if (isPlaying || isPaused()) updatePlayControl(isPlaying);
     }
 
@@ -1685,11 +1475,11 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     @Override
     public void setLive(Live item) {
+        if (item.isSelected()) item.getGroups().clear();
         LiveConfig.get().setHome(item);
         player().reset();
         player().clear();
         player().stop();
-        resetLineFallback();
         resetAdapter();
         hideControl();
         getLive();
@@ -1727,8 +1517,11 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     }
 
     private void checkEnded() {
-        App.removeCallbacks(mEndRetry);
-        App.post(mEndRetry, PLAYBACK_END_RETRY_DELAY);
+        if (player().isLive()) {
+            checkNext();
+        } else {
+            nextChannel();
+        }
     }
 
     private void setTrackVisible() {
@@ -1736,7 +1529,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         mBinding.control.action.audio.setVisibility(player().haveTrack(C.TRACK_TYPE_AUDIO) ? View.VISIBLE : View.GONE);
         mBinding.control.action.video.setVisibility(player().haveTrack(C.TRACK_TYPE_VIDEO) ? View.VISIBLE : View.GONE);
         mBinding.control.action.speed.setVisibility(player().isVod() ? View.VISIBLE : View.GONE);
-        applyActionButtonVisibility();
     }
 
     private MediaMetadata buildMetadata() {
@@ -1751,44 +1543,9 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         player().setMetadata(buildMetadata());
     }
 
-    // 👈 融合原作者的防死循环回退策略
-    private boolean startFlow() {
-        LiveSourceFallbackPolicy.Action action = LiveSourceFallbackPolicy.decideLineFailure(
-                LiveSetting.isChange(),
-                mChannel != null,
-                mChannel != null && !mChannel.isOnly());
-        return action == LiveSourceFallbackPolicy.Action.NEXT_LINE && advanceLineForFallback();
-    }
-
-    private void startSourceFallback() {
-        Live next = LiveConfig.getNextHome();
-        LiveSourceFallbackPolicy.Action action = LiveSourceFallbackPolicy.decideSourceFailure(
-                LiveSetting.isSourceFallback(),
-                next != null);
-        if (action == LiveSourceFallbackPolicy.Action.NEXT_SOURCE) setLive(next);
-    }
-
-    private boolean advanceLineForFallback() {
-        if (isLineFallbackExhausted()) return false;
-        if (mChannel == null || mChannel.isOnly()) return false;
-        if (mLineFallbackAnchor < 0) mLineFallbackAnchor = mChannel.getIndex();
-        mChannel.switchLine(true);
-        if (mChannel.getIndex() == mLineFallbackAnchor) {
-            mLineFallbackExhausted = true;
-            return false;
-        }
-        showInfo();
-        fetch();
-        return true;
-    }
-
-    private boolean isLineFallbackExhausted() {
-        return mLineFallbackExhausted;
-    }
-
-    private void resetLineFallback() {
-        mLineFallbackAnchor = -1;
-        mLineFallbackExhausted = false;
+    private void startFlow() {
+        if (mChannel == null || !LiveSetting.isChange()) return;
+        if (!mChannel.isLast()) nextLine(true);
     }
 
     private boolean prevGroup() {
@@ -1844,7 +1601,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     private void nextLine(boolean show) {
         if (mChannel == null || mChannel.isOnly()) return;
-        resetLineFallback();
         mChannel.switchLine(true);
         if (show) showInfo();
         else setInfo();
@@ -1854,7 +1610,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void setLine(int position) {
         if (mChannel == null || position < 0 || position >= mChannel.getUrls().size()) return;
         if (mChannel.getIndex() == position) return;
-        resetLineFallback();
         mChannel.setIndex(position);
         setInfo();
         fetch();
@@ -1980,7 +1735,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         onToggle();
     }
 
-    // 👈 保留你的左右半屏点击逻辑
     @Override
     public void onSingleTap(float x, float width) {
         if (isLock()) {
@@ -2054,7 +1808,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private boolean preparePiP(String reason) {
         if (isRedirect() || isPlaybackExiting()) return false;
         if (service() == null || !player().haveTrack(C.TRACK_TYPE_VIDEO)) return false;
-        if (syncPiPForPlaybackMode()) return false;
         mPiP.update(this, LIVE_PIP_WIDTH, LIVE_PIP_HEIGHT, LiveSetting.getScale());
         return true;
     }
@@ -2069,69 +1822,20 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, @NonNull Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
         if (isInPictureInPictureMode) {
-            mKeepPlaybackAfterPipExit = false;
-            cancelPendingLivePiP(false);
-        }
-        setVideoView(isInPictureInPictureMode);
-        applyStatusBarInset();
-        if (isInPictureInPictureMode) {
             dismissLiveControlDialog();
             hideControl();
             hideInfo();
             hideUI();
         } else {
             hideInfo();
-            App.post(this::finishIfPipClosed, 0);
-        }
-    }
-
-    private void switchToAudioBackground() {
-        boolean audioOnly = isAudioOnly();
-        mKeepPlaybackAfterPipExit = isInPictureInPictureMode();
-        setAudioOnly(true);
-        syncPiPForPlaybackMode();
-        if (!moveTaskToBack(true)) {
-            mKeepPlaybackAfterPipExit = false;
-            setAudioOnly(audioOnly);
-            syncPiPForPlaybackMode();
-        }
-    }
-
-    private boolean syncPiPForPlaybackMode() {
-        boolean audioMode = isAudioOnly();
-        if (mPiP != null) mPiP.setAudioMode(this, audioMode);
-        return audioMode;
-    }
-
-    private void setVideoView(boolean isInPictureInPictureMode) {
-        if (isInPictureInPictureMode) {
-            ViewGroup.LayoutParams params = mBinding.video.getLayoutParams();
-            if (params instanceof LinearLayoutCompat.LayoutParams layout) {
-                if (params.height == ViewGroup.LayoutParams.MATCH_PARENT
-                        && params.width == ViewGroup.LayoutParams.MATCH_PARENT
-                        && layout.weight == 0) return;
-                params.width = ViewGroup.LayoutParams.MATCH_PARENT;
-                params.height = ViewGroup.LayoutParams.MATCH_PARENT;
-                layout.weight = 0;
-                mBinding.video.setLayoutParams(params);
-            }
-        } else {
-            updateVideoHeight(videoSize);
+            if (isStop()) finish();
         }
     }
 
     private boolean enterPiP(String reason) {
         if (service() == null || !player().haveTrack(C.TRACK_TYPE_VIDEO)) return false;
-        if (syncPiPForPlaybackMode()) return false;
         dismissLiveControlDialog();
         return mPiP.enter(this, LIVE_PIP_WIDTH, LIVE_PIP_HEIGHT, LiveSetting.getScale());
-    }
-
-    private void finishIfPipClosed() {
-        boolean atLeastStarted = getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED);
-        boolean keepPlayback = mKeepPlaybackAfterPipExit;
-        mKeepPlaybackAfterPipExit = false;
-        if (PipExitDecision.shouldFinishAfterPipExit(atLeastStarted, isFinishing(), isDestroyed(), keepPlayback)) finishLivePlayback();
     }
 
     private void dismissLiveControlDialog() {
@@ -2147,7 +1851,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         Log.i(ORIENTATION_TAG, "configuration changed new=" + newConfig.orientation + " " + orientationState());
         updateSystemUI();
         applyPadLiveMode();
-        mBinding.exo.post(() -> applyLiveResizeMode(LiveSetting.getScale()));
     }
 
     @Override
@@ -2161,7 +1864,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         updateLiveMenuInsets();
         if (isEmbeddedLiveUi()) {
             Util.showSystemUI(this);
-            ViewCompat.requestApplyInsets(mBinding.getRoot());
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
             WindowInsetsControllerCompat insets = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
@@ -2185,7 +1887,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
             keepLiveMenuVisible();
         }
         embeddedUiMode = embedded;
-        applyStatusBarInset();
         updateControlInsets();
         updateVideoHeight(videoSize);
         applyLiveResizeMode(LiveSetting.getScale());
@@ -2213,7 +1914,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void applyLiveListStyle() {
         if (mBinding == null) return;
         if (liveMenuOverlay) {
-            mBinding.recycler.setBackground(LiveListScrim.create(this));
+            mBinding.recycler.setBackgroundResource(R.drawable.shape_live_list);
         } else {
             mBinding.recycler.setBackgroundResource(LiveSetting.isListStyleClassic() ? R.color.transparent : R.drawable.shape_live_embedded_list);
         }
@@ -2240,7 +1941,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         if (mBinding.getRoot() instanceof LinearLayoutCompat root) {
             LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0);
             params.weight = 14;
-            root.addView(mBinding.recycler, Math.min(root.indexOfChild(mBinding.video) + 1, root.getChildCount()), params);
+            root.addView(mBinding.recycler, Math.min(1, root.getChildCount()), params);
         } else if (mBinding.getRoot() instanceof FrameLayout root) {
             root.addView(mBinding.recycler, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
         }
@@ -2284,21 +1985,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT);
         params.weight = weight;
         view.setLayoutParams(params);
-    }
-
-    private void updateStatusBarInset(@Nullable WindowInsetsCompat insets) {
-        int top = insets == null ? 0 : insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
-        if (top > 0) statusBarInset = top;
-        applyStatusBarInset();
-    }
-
-    private void applyStatusBarInset() {
-        if (mBinding.statusBar == null) return;
-        ViewGroup.LayoutParams params = mBinding.statusBar.getLayoutParams();
-        int height = isEmbeddedLiveUi() ? statusBarInset : 0;
-        if (params.height == height) return;
-        params.height = height;
-        mBinding.statusBar.setLayoutParams(params);
     }
 
     private void updateLiveMenuInsets() {
@@ -2357,7 +2043,6 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         return Math.max(ResUtil.dp2px(180), Math.min(height, max));
     }
 
-    // 👈 保留你的行为：重写了 onStart，替代原作者
     @Override
     protected void onStart() {
         super.onStart();
@@ -2367,19 +2052,16 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         }
         setPlayParamsState();
         setAudioOnly(false);
-        mPiP.resetAudioMode();
         setStop(false);
     }
 
     @Override
     protected void onStop() {
-        cancelPendingLivePiP(true);
         super.onStop();
         if (mOsd != null) mOsd.stop();
         if (!isAudioOnly()) setStop(true);
     }
 
-    // 👈 保留你的返回键逻辑，但要兼容全屏退出
     @Override
     protected void onBackInvoked() {
         if (isLock()) {
@@ -2391,16 +2073,12 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
 
     @Override
     protected void onDestroy() {
-        cancelPendingLivePiP(false);
         clearArtworkTarget();
         Source.get().exit();
         App.removeCallbacks(mR1, mR2, mR3);
-        App.removeCallbacks(mEndRetry);
-        App.removeCallbacks(mBufferingTimeout);
         if (mOsd != null) mOsd.release();
         mViewModel.url().removeObserver(mObserveUrl);
         mViewModel.epg().removeObserver(mObserveEpg);
-        if (mKeyDown != null) mKeyDown.release();
         super.onDestroy();
     }
 }

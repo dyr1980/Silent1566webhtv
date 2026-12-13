@@ -23,7 +23,7 @@
             android:layout_weight="1"
             android:text="@string/offset_setting"
             android:textAppearance="?attr/textAppearanceHeadlineSmall"
-            android:textColor="@color/webhtv_color_player_control_muted" />
+            android:textColor="@color/white_70" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/reset"
@@ -31,10 +31,10 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/danmaku_reset"
-            android:textColor="?attr/webhtvColorOnWallpaper"
+            android:textColor="@color/white"
             app:backgroundTint="@color/selector_dialog_glass_button_tint"
-            app:rippleColor="@color/webhtv_color_overlay_light"
-            app:strokeColor="@color/webhtv_color_player_control_muted" />
+            app:rippleColor="#33FFFFFF"
+            app:strokeColor="#4DFFFFFF" />
 
     </androidx.appcompat.widget.LinearLayoutCompat>
 
@@ -60,14 +60,14 @@
                 android:layout_weight="1"
                 android:text="@string/offset_audio"
                 android:textAppearance="?attr/textAppearanceBodyLarge"
-                android:textColor="?attr/webhtvColorOnWallpaper" />
+                android:textColor="@color/white_90" />
 
             <com.google.android.material.textview.MaterialTextView
                 android:id="@+id/audioValue"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:textAppearance="?attr/textAppearanceBodyMedium"
-                android:textColor="@color/webhtv_color_player_control_muted" />
+                android:textColor="@color/white_70" />
 
         </androidx.appcompat.widget.LinearLayoutCompat>
 
@@ -105,14 +105,14 @@
                 android:layout_weight="1"
                 android:text="@string/offset_text"
                 android:textAppearance="?attr/textAppearanceBodyLarge"
-                android:textColor="?attr/webhtvColorOnWallpaper" />
+                android:textColor="@color/white_90" />
 
             <com.google.android.material.textview.MaterialTextView
                 android:id="@+id/textValue"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:textAppearance="?attr/textAppearanceBodyMedium"
-                android:textColor="@color/webhtv_color_player_control_muted" />
+                android:textColor="@color/white_70" />
 
         </androidx.appcompat.widget.LinearLayoutCompat>
 

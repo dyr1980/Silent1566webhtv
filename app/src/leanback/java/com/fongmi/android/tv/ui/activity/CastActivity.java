@@ -32,7 +32,6 @@ import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.ui.custom.CustomKeyDownVod;
 import com.fongmi.android.tv.ui.custom.CustomSeekView;
 import com.fongmi.android.tv.ui.dialog.PlayerKernelDialog;
-import com.fongmi.android.tv.ui.dialog.PlaybackSpeedDialog;
 import com.fongmi.android.tv.ui.dialog.SubtitleDialog;
 import com.fongmi.android.tv.ui.dialog.TrackDialog;
 import com.fongmi.android.tv.utils.Clock;
@@ -131,7 +130,7 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
         mBinding.control.action.speed.setOnClickListener(view -> onSpeed());
         mBinding.control.action.reset.setOnClickListener(view -> onReset());
         mBinding.control.action.player.setOnClickListener(view -> onPlayerKernel());
-        mBinding.control.action.player.setOnLongClickListener(view -> onPlayerKernelLong());
+        mBinding.control.action.player.setOnLongClickListener(view -> onChooseLong());
         mBinding.control.action.decode.setOnClickListener(view -> onDecode());
         mBinding.control.action.speed.setOnLongClickListener(view -> onSpeedLong());
         mBinding.video.setOnTouchListener((view, event) -> mKeyDown.onTouchEvent(event));
@@ -168,7 +167,6 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     }
 
     private void start() {
-        cancelKeySeek();
         mPlaybackKey = mAction.getCurrentURI();
         startPlayer(mPlaybackKey, mAction.result(), false, Constant.TIMEOUT_PLAY, buildMetadata());
     }
@@ -182,21 +180,19 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     }
 
     private void setScale(int scale) {
-        this.scale = scale;
         applyResizeMode(scale);
         mBinding.control.action.scale.setText(ResUtil.getStringArray(R.array.select_scale)[scale]);
     }
 
     private void onScale() {
-        showResizeModeDialog(scale, this::setScale);
+        String[] array = ResUtil.getStringArray(R.array.select_scale);
+        scale = scale == array.length - 1 ? 0 : ++scale;
+        setScale(scale);
     }
 
     private void onSpeed() {
-        PlaybackSpeedDialog.show(this, player().getSpeed(), speed -> {
-            if (!isServiceReady() || !isOwner() || player().isEmpty()) return;
-            mBinding.control.action.speed.setText(player().setSpeed(speed));
-            PlayerSetting.putDefaultSpeed(player().getSpeed());
-        });
+        mBinding.control.action.speed.setText(player().addSpeed());
+        PlayerSetting.putDefaultSpeed(player().getSpeed());
     }
 
     private void onSpeedAdd() {
@@ -221,24 +217,22 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
         start();
     }
 
-    private void onPlayerKernel() {
-        if (player().isEmpty()) return;
-        PlayerKernelDialog.show(this, player().getPlayerType(), this::switchPlayerKernel, this::onExternalPlayer);
-    }
-
-    private void onExternalPlayer() {
-        if (player().isEmpty()) return;
+    private void onChoose() {
         PlayerHelper.choose(this, player().getUrl(), player().getHeaders(), player().isVod(), player().getPosition(), mBinding.widget.title.getText());
         setRedirect(true);
     }
 
-    private boolean onPlayerKernelLong() {
-        onPlayerKernel();
+    private boolean onChooseLong() {
+        onChoose();
         return true;
     }
 
+    private void onPlayerKernel() {
+        if (player().isEmpty()) return;
+        PlayerKernelDialog.show(this, player().getPlayerType(), this::switchPlayerKernel);
+    }
+
     private void switchPlayerKernel(int type) {
-        cancelKeySeek();
         if (player().isEmpty()) return;
         position = player().getPosition();
         player().switchPlayer(type);
@@ -247,7 +241,6 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     }
 
     private void onDecode() {
-        cancelKeySeek();
         if (player().isEmpty()) return;
         position = player().getPosition();
         player().toggleDecode();
@@ -260,7 +253,6 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     }
 
     private void onToggle() {
-        cancelKeySeek();
         if (isVisible(mBinding.control.getRoot())) hideControl();
         else showControl();
     }
@@ -275,7 +267,7 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     private void hideProgress() {
         mBinding.progress.getRoot().setVisibility(View.GONE);
         App.removeCallbacks(mR2);
-        Traffic.reset(mBinding.progress.traffic);
+        Traffic.reset();
     }
 
     private void showError(String text) {
@@ -302,14 +294,12 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     }
 
     private void showControl() {
-        cancelKeySeek();
         mBinding.control.getRoot().setVisibility(View.VISIBLE);
         mBinding.control.action.reset.requestFocus();
         setR1Callback();
     }
 
     private void hideControl() {
-        cancelKeySeek();
         mBinding.control.getRoot().setVisibility(View.GONE);
         App.removeCallbacks(mR1);
     }
@@ -320,7 +310,7 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     }
 
     private void setTraffic() {
-        Traffic.setSpeed(mBinding.progress.traffic, service() == null ? null : player());
+        Traffic.setSpeed(mBinding.progress.traffic);
         App.post(mR2, 1000);
     }
 
@@ -345,19 +335,16 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     }
 
     private void onPaused() {
-        cancelKeySeek();
         controller().pause();
     }
 
     private void onPlay() {
-        cancelKeySeek();
         if (isEnded()) controller().seekTo(0);
         if (!player().isEmpty() && isIdle()) controller().prepare();
         controller().play();
     }
 
     private void consumePendingSeek() {
-        cancelKeySeek();
         if (service() == null || player().isEmpty() || mRenderer == null) return;
         long seekMs = mRenderer.consumePendingSeekMs();
         if (seekMs >= 0) player().seekTo(seekMs);
@@ -380,7 +367,7 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     private final PlaybackService.NavigationCallback mNavigationCallback = new PlaybackService.NavigationCallback() {
         @Override
         public void onStop() {
-            finishPlayback();
+            finish();
         }
     };
 
@@ -389,12 +376,6 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
         setDecode();
         setPosition();
         consumePendingSeek();
-    }
-
-    @Override
-    protected void onPlayerRebuilt() {
-        setPlayerKernel();
-        setDecode();
     }
 
     @Override
@@ -407,7 +388,6 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
         if (mRenderer != null) mRenderer.notifyError();
         player().resetTrack();
         player().reset();
-        cancelKeySeek();
         player().stop();
         showError(msg);
     }
@@ -457,7 +437,6 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
 
     @Override
     protected void onPlayingChanged(boolean isPlaying) {
-        if (!isPlaying && isPaused()) cancelKeySeek();
         if (isPlaying) {
             hideCenter();
         } else if (isPaused()) {
@@ -473,36 +452,10 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (KeyUtil.isActionDown(event) && (isVisible(mBinding.control.getRoot()) || (!KeyUtil.isLeftKey(event) && !KeyUtil.isRightKey(event) && !KeyUtil.isBackKey(event)))) cancelKeySeek();
-        if (KeyUtil.isActionDown(event) && KeyUtil.isBackKey(event)) {
-            boolean preview = isVisible(mBinding.widget.center);
-            cancelKeySeek();
-            if (preview) mBinding.widget.center.setVisibility(View.VISIBLE);
-        }
         if (KeyUtil.isMenuKey(event)) onToggle();
         if (isVisible(mBinding.control.getRoot())) setR1Callback();
         if (isGone(mBinding.control.getRoot()) && mKeyDown.hasEvent(event) && service() != null) return mKeyDown.onKeyDown(event);
         return super.dispatchKeyEvent(event);
-    }
-
-    private void cancelKeySeek() {
-        if (mKeyDown != null) mKeyDown.cancelSeek();
-    }
-
-    @Override
-    public boolean canSeek() {
-        return service() != null && !isFinishing() && !isDestroyed() && !isPlaybackExiting() && !isRedirect() && isOwner()
-                && !player().isEmpty();
-    }
-
-    @Override
-    public String getSeekSession() {
-        return service() == null ? com.fongmi.android.tv.player.PlaybackTrace.NONE : player().getPlaybackTraceId();
-    }
-
-    @Override
-    public void onSeekCancel() {
-        hideCenter();
     }
 
     @Override
@@ -572,7 +525,6 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
 
     @Override
     protected void onStop() {
-        cancelKeySeek();
         super.onStop();
         if (PlayerSetting.isBackgroundOff()) mClock.stop();
     }
@@ -582,11 +534,9 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
         if (isVisible(mBinding.control.getRoot())) {
             hideControl();
         } else if (isVisible(mBinding.widget.center)) {
-            cancelKeySeek();
             hideCenter();
         } else {
-            cancelKeySeek();
-            finishPlayback();
+            super.onBackInvoked();
         }
     }
 
@@ -598,7 +548,6 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
 
     @Override
     protected void onDestroy() {
-        cancelKeySeek();
         mClock.release();
         releaseRenderer();
         App.removeCallbacks(mR1, mR2);

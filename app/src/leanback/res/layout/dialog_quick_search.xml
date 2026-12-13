@@ -10,8 +10,7 @@
     android:clipToPadding="false"
     android:orientation="vertical"
     android:paddingStart="16dp"
-    android:paddingEnd="16dp"
-    android:theme="@style/ThemeOverlay.WebHTV.GlassFocusRings">
+    android:paddingEnd="16dp">
 
     <com.google.android.material.textview.MaterialTextView
         android:id="@+id/status"
@@ -19,7 +18,7 @@
         android:layout_height="52dp"
         android:gravity="center"
         android:text="@string/search_progress"
-        android:textColor="?attr/webhtvColorOnWallpaper"
+        android:textColor="@color/white"
         android:textSize="18sp"
         tools:text="(12/38)" />
 
@@ -38,7 +37,7 @@
             android:focusableInTouchMode="true"
             android:gravity="center"
             android:text="@string/search_loading"
-            android:textColor="?attr/webhtvColorOnWallpaper"
+            android:textColor="@color/white_80"
             android:textSize="18sp" />
 
         <com.fongmi.android.tv.ui.custom.CustomRecyclerView

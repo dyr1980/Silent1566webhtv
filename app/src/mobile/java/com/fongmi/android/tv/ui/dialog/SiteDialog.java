@@ -5,14 +5,15 @@ import android.graphics.drawable.ColorDrawable;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.view.Gravity;
-import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 
 import androidx.annotation.NonNull;
-import androidx.core.widget.TextViewCompat;
+import androidx.appcompat.widget.LinearLayoutCompat;
+import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.ItemTouchHelper;
@@ -27,30 +28,22 @@ import com.fongmi.android.tv.databinding.DialogSiteBinding;
 import com.fongmi.android.tv.impl.SiteListener;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.setting.SiteBlockSetting;
-import com.fongmi.android.tv.setting.SiteGroupOrderStore;
 import com.fongmi.android.tv.ui.adapter.SiteAdapter;
-import com.fongmi.android.tv.ui.adapter.SiteGroupAdapter;
 import com.fongmi.android.tv.ui.custom.CustomTextListener;
 import com.fongmi.android.tv.ui.custom.SpaceItemDecoration;
-import com.fongmi.android.tv.ui.helper.SiteDialogTheme;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Util;
-import com.github.catvod.utils.Prefers;
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickListener {
 
-    // ========== 合并自版本B：滚动位置记忆 KEY ==========
-    private static final String KEY_SCROLL_POSITION = "site_dialog_scroll_position";
-    private int savedScrollPosition = -1;
-    // =============================================
-
     private DialogSiteBinding binding;
     private SiteListener listener;
     private SiteAdapter adapter;
-    private SiteGroupAdapter groupAdapter;
     private ItemTouchHelper sortTouchHelper;
     private SpaceItemDecoration itemDecoration;
     private List<String> groups;
@@ -58,7 +51,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     private boolean search;
     private boolean change;
     private boolean block;
-    private boolean groupOrderChanged;
     private int columnCount = 1;
 
     public static SiteDialog create() {
@@ -87,51 +79,22 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
 
     @Override
     protected MaterialAlertDialogBuilder getBuilder() {
-        return builder().setView(getBinding().getRoot());
+        return new MaterialAlertDialogBuilder(requireActivity(), R.style.ThemeOverlay_WebHTV_LightDialog).setView(getBinding().getRoot());
     }
 
     @Override
     protected void initView() {
-        // ========== 合并自版本B：读取保存的滚动位置 ==========
-        savedScrollPosition = Prefers.getInt(KEY_SCROLL_POSITION, -1);
-
-        SiteDialogTheme theme = SiteDialogTheme.resolve(binding.getRoot().getContext(), Setting.getDynamicColor());
-        binding.getRoot().setBackgroundResource(R.drawable.shape_site_dialog);
-        binding.keyword.setTextColor(theme.onSurface());
-        binding.keyword.setHintTextColor(theme.onSurfaceVariant());
-        TextViewCompat.setCompoundDrawableTintList(binding.keyword, theme.accent());
-        theme.tint(binding.block);
-        theme.tint(binding.search);
-        adapter = new SiteAdapter(this, theme);
-        groupAdapter = new SiteGroupAdapter(this::onGroupClick, theme);
+        adapter = new SiteAdapter(this);
         groups = getGroups();
         binding.recycler.setAdapter(adapter);
-        binding.groupList.setLayoutManager(new LinearLayoutManager(requireContext(), RecyclerView.HORIZONTAL, false));
-        binding.groupList.setAdapter(groupAdapter);
         adapter.search(search).change(change);
         setColumnCount(Setting.getSiteColumn());
         setGroupView();
         filter();
         binding.recycler.setItemAnimator(null);
         binding.recycler.setHasFixedSize(true);
-        binding.groupList.setItemAnimator(null);
         attachSortTouchHelper();
-        attachGroupSortTouchHelper();
-
-        // ========== 合并自版本B：列表加载完成后恢复滚动位置 ==========
-        if (savedScrollPosition >= 0) {
-            binding.recycler.post(() -> {
-                if (binding != null && binding.recycler != null && adapter != null) {
-                    if (savedScrollPosition < adapter.getItemCount()) {
-                        binding.recycler.scrollToPosition(savedScrollPosition);
-                    } else {
-                        binding.recycler.scrollToPosition(0);
-                    }
-                }
-            });
-        } else {
-            binding.recycler.post(() -> binding.recycler.scrollToPosition(adapter.getSelectedPosition()));
-        }
+        binding.recycler.post(() -> binding.recycler.scrollToPosition(0));
     }
 
     private void attachSortTouchHelper() {
@@ -158,49 +121,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         sortTouchHelper.attachToRecyclerView(binding.recycler);
     }
 
-    private void attachGroupSortTouchHelper() {
-        ItemTouchHelper helper = new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(ItemTouchHelper.LEFT | ItemTouchHelper.RIGHT, 0) {
-            @Override
-            public boolean isLongPressDragEnabled() {
-                return true;
-            }
-
-            @Override
-            public boolean isItemViewSwipeEnabled() {
-                return false;
-            }
-
-            @Override
-            public boolean onMove(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder source, @NonNull RecyclerView.ViewHolder target) {
-                boolean moved = groupAdapter.move(source.getBindingAdapterPosition(), target.getBindingAdapterPosition());
-                groupOrderChanged = groupOrderChanged || moved;
-                return moved;
-            }
-
-            @Override
-            public void onSelectedChanged(RecyclerView.ViewHolder viewHolder, int actionState) {
-                super.onSelectedChanged(viewHolder, actionState);
-                if (actionState != ItemTouchHelper.ACTION_STATE_DRAG || viewHolder == null) return;
-                Util.hideKeyboard(binding.keyword);
-                viewHolder.itemView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            }
-
-            @Override
-            public void clearView(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder) {
-                super.clearView(recyclerView, viewHolder);
-                if (!groupOrderChanged) return;
-                groupOrderChanged = false;
-                groups = groupAdapter.getItems();
-                SiteGroupOrderStore.save(getAllGroups(), groups);
-            }
-
-            @Override
-            public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder, int direction) {
-            }
-        });
-        helper.attachToRecyclerView(binding.groupList);
-    }
-
     @Override
     protected void initEvent() {
         binding.keyword.setOnEditorActionListener((textView, actionId, event) -> {
@@ -212,9 +132,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
             public void afterTextChanged(Editable s) {
                 filter();
                 binding.recycler.scrollToPosition(0);
-                // ========== 合并自版本B：搜索时清除保存的位置 ==========
-                Prefers.remove(KEY_SCROLL_POSITION);
-                savedScrollPosition = -1;
             }
         });
         binding.block.setOnClickListener(this::onBlockToggle);
@@ -230,9 +147,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         groups = getGroups();
         setGroupView();
         filter();
-        // ========== 合并自版本B：切换隐藏/显示时清除保存的位置 ==========
-        Prefers.remove(KEY_SCROLL_POSITION);
-        savedScrollPosition = -1;
         binding.recycler.scrollToPosition(0);
     }
 
@@ -241,11 +155,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         int nextColumn = columnCount == 1 ? 2 : 1;
         Setting.putSiteColumn(nextColumn);
         setColumnCount(nextColumn);
-        
-        // ========== 合并自版本B：列数切换后，尝试恢复之前保存的位置 ==========
-        if (savedScrollPosition >= 0 && savedScrollPosition < adapter.getItemCount()) {
-            binding.recycler.post(() -> binding.recycler.scrollToPosition(savedScrollPosition));
-        }
     }
 
     private void setColumnCount(int count) {
@@ -259,44 +168,63 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     }
 
     private List<String> getGroups() {
-        return SiteGroupOrderStore.sort(Site.getGroups(SiteBlockSetting.filter(VodConfig.get().getSites(), block)));
-    }
-
-    private List<String> getAllGroups() {
-        return Site.getGroups(SiteBlockSetting.filter(VodConfig.get().getSites(), true));
+        return new ArrayList<>(Site.getGroups(SiteBlockSetting.filter(VodConfig.get().getSites(), block)));
     }
 
     private void setGroupView() {
-        groupOrderChanged = false;
         if (groups.isEmpty()) {
             selectedGroup = "";
-            groupAdapter.submit(groups, selectedGroup);
-            binding.groupList.setVisibility(View.GONE);
+            binding.groupScroll.setVisibility(View.GONE);
             return;
         }
         if (!TextUtils.isEmpty(selectedGroup) && !groups.contains(selectedGroup)) selectedGroup = "";
-        binding.groupList.setVisibility(View.VISIBLE);
-        groupAdapter.submit(groups, selectedGroup);
+        binding.groupScroll.setVisibility(View.VISIBLE);
+        binding.groupList.removeAllViews();
+        for (String group : groups) binding.groupList.addView(getGroupView(group));
+        updateGroupView();
+    }
+
+    private MaterialButton getGroupView(String group) {
+        MaterialButton button = new MaterialButton(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
+        LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMarginEnd(ResUtil.dp2px(8));
+        button.setLayoutParams(params);
+        button.setText(group);
+        button.setSingleLine(true);
+        button.setAllCaps(false);
+        button.setMinWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumWidth(0);
+        button.setMinimumHeight(0);
+        button.setInsetTop(0);
+        button.setInsetBottom(0);
+        button.setPadding(ResUtil.dp2px(14), ResUtil.dp2px(6), ResUtil.dp2px(14), ResUtil.dp2px(6));
+        button.setTextColor(ContextCompat.getColorStateList(requireContext(), R.color.dialog_outlined_button_text));
+        button.setBackgroundTintList(ContextCompat.getColorStateList(requireContext(), R.color.dialog_outlined_button_bg));
+        button.setStrokeColor(ContextCompat.getColorStateList(requireContext(), R.color.dialog_outlined_button_stroke));
+        button.setOnClickListener(v -> onGroupClick(group, button));
+        return button;
     }
 
     private void onGroupClick(String group, View view) {
         selectedGroup = group.equals(selectedGroup) ? "" : group;
         updateGroupView();
         filter();
-        // ========== 合并自版本B：切换分组时清除保存的位置 ==========
-        Prefers.remove(KEY_SCROLL_POSITION);
-        savedScrollPosition = -1;
-        
-        binding.recycler.post(() -> binding.recycler.scrollToPosition(adapter.getSelectedPosition()));
+        binding.recycler.scrollToPosition(0);
         if (!TextUtils.isEmpty(selectedGroup)) centerGroup(view);
     }
 
     private void updateGroupView() {
-        groupAdapter.select(selectedGroup);
+        for (int i = 0; i < binding.groupList.getChildCount(); i++) {
+            View view = binding.groupList.getChildAt(i);
+            boolean selected = ((MaterialButton) view).getText().toString().equals(selectedGroup);
+            view.setSelected(selected);
+            view.setAlpha(TextUtils.isEmpty(selectedGroup) || selected ? 1.0f : 0.5f);
+        }
     }
 
     private void centerGroup(View view) {
-        binding.groupList.post(() -> binding.groupList.smoothScrollBy(view.getLeft() + view.getWidth() / 2 - binding.groupList.getWidth() / 2, 0));
+        binding.groupScroll.post(() -> binding.groupScroll.smoothScrollTo(Math.max(0, view.getLeft() + view.getWidth() / 2 - binding.groupScroll.getWidth() / 2), 0));
     }
 
     private void filter() {
@@ -310,15 +238,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
             filter();
             return;
         }
-
-        // ========== 合并自版本B：点击站点时保存位置 ==========
-        if (adapter != null) {
-            int position = adapter.getItems().indexOf(item);
-            if (position != -1) {
-                Prefers.put(KEY_SCROLL_POSITION, position);
-            }
-        }
-
         if (listener != null) listener.setSite(item);
         dismiss();
     }
@@ -327,18 +246,12 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     public void onSearchClick(int position, Site item) {
         item.setSearchable(!item.isSearchable()).save();
         adapter.notifyItemChanged(position);
-        // ========== 合并自版本B：操作后清除保存的位置 ==========
-        Prefers.remove(KEY_SCROLL_POSITION);
-        savedScrollPosition = -1;
     }
 
     @Override
     public void onChangeClick(int position, Site item) {
         item.setChangeable(!item.isChangeable()).save();
         adapter.notifyItemChanged(position);
-        // ========== 合并自版本B：操作后清除保存的位置 ==========
-        Prefers.remove(KEY_SCROLL_POSITION);
-        savedScrollPosition = -1;
     }
 
     @Override
@@ -354,9 +267,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         boolean result = !item.isSearchable();
         adapter.getItems().forEach(site -> site.setSearchable(result).save());
         adapter.notifyItemRangeChanged(0, adapter.getItemCount());
-        // ========== 合并自版本B：操作后清除保存的位置 ==========
-        Prefers.remove(KEY_SCROLL_POSITION);
-        savedScrollPosition = -1;
         return true;
     }
 
@@ -365,9 +275,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         boolean result = !item.isChangeable();
         adapter.getItems().forEach(site -> site.setChangeable(result).save());
         adapter.notifyItemRangeChanged(0, adapter.getItemCount());
-        // ========== 合并自版本B：操作后清除保存的位置 ==========
-        Prefers.remove(KEY_SCROLL_POSITION);
-        savedScrollPosition = -1;
         return true;
     }
 
@@ -378,7 +285,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         else configureWindow();
     }
 
-    // ========== 合并自版本B：完善的横竖屏弹窗尺寸适配 ==========
     private void configureWindow() {
         if (getDialog() == null || getDialog().getWindow() == null) return;
         Window window = getDialog().getWindow();

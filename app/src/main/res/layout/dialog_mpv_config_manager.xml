@@ -20,7 +20,7 @@
             android:layout_weight="1"
             android:gravity="start|center_vertical"
             android:text="@string/player_mpv_config"
-            android:textColor="?attr/colorOnSurface"
+            android:textColor="#202124"
             android:textSize="18sp"
             android:textStyle="bold" />
 
@@ -35,7 +35,7 @@
             android:text="@string/mpv_config_new"
             android:textColor="@color/dialog_outlined_button_text"
             app:backgroundTint="@color/dialog_outlined_button_bg"
-            app:strokeColor="?attr/colorOutline" />
+            app:strokeColor="@color/dialog_outlined_button_stroke" />
 
         <androidx.appcompat.widget.AppCompatImageButton
             android:id="@+id/close"
@@ -47,7 +47,7 @@
             android:focusable="true"
             android:padding="10dp"
             android:src="@drawable/ic_dialog_close"
-            android:tint="@color/fixed_light_focus_icon" />
+            android:tint="#5F6368" />
 
     </androidx.appcompat.widget.LinearLayoutCompat>
 
@@ -83,7 +83,7 @@
         android:gravity="center"
         android:padding="28dp"
         android:text="@string/mpv_config_no_profiles"
-        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textColor="#80868B"
         android:textSize="14sp"
         android:visibility="gone" />
 

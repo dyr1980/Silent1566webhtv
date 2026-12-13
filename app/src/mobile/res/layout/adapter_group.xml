@@ -17,7 +17,7 @@
         android:ellipsize="marquee"
         android:gravity="center"
         android:singleLine="true"
-        android:textColor="?attr/webhtvColorOnWallpaper"
+        android:textColor="@color/selector_live_text"
         android:textSize="14sp"
         tools:text="收藏" />
 

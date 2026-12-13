@@ -14,10 +14,6 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Update;
 import com.fongmi.android.tv.databinding.DialogUpdateBinding;
 import com.fongmi.android.tv.impl.UpdateListener;
-import com.fongmi.android.tv.theme.ThemeController;
-import com.fongmi.android.tv.theme.ThemeTokens;
-import com.fongmi.android.tv.theme.UpdateVersionRowTheme;
-import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.AppVersion;
 import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.MarkdownText;
@@ -30,10 +26,10 @@ public class UpdateDialog extends BaseAlertDialog {
     private DialogUpdateBinding binding;
     private UpdateListener listener;
     private Update stable;
-    private Update beta; // [Beta 恢复点]
-    private String selected = Update.CHANNEL_STABLE; // [Beta 恢复点]
-    private boolean stableExpanded = true; // [Beta 恢复点]
-    private boolean betaExpanded; // [Beta 恢复点]
+    private Update beta;
+    private String selected = Update.CHANNEL_STABLE;
+    private boolean stableExpanded = true;
+    private boolean betaExpanded;
     private boolean downloading;
 
     public static UpdateDialog create() {
@@ -46,17 +42,14 @@ public class UpdateDialog extends BaseAlertDialog {
     }
 
     public UpdateDialog beta(Update beta) {
-        // this.beta = beta; // [Beta 恢复点]
+        this.beta = beta;
         return this;
     }
 
     public UpdateDialog selected(String selected) {
-        // [Beta 恢复点] 暂时注释掉，以后需要 Beta 时取消下方注释
-        /*
         this.selected = selected;
         this.stableExpanded = !Update.CHANNEL_BETA.equals(selected);
         this.betaExpanded = Update.CHANNEL_BETA.equals(selected);
-        */
         return this;
     }
 
@@ -77,8 +70,7 @@ public class UpdateDialog extends BaseAlertDialog {
 
     @Override
     protected MaterialAlertDialogBuilder getBuilder() {
-        // 👈 恢复原作者：高级动态主题
-        return new WebHtvAlertDialogBuilder(requireActivity(), R.style.ThemeOverlay_WebHTV_Dialog).setView(getBinding().getRoot()).setCancelable(false);
+        return new MaterialAlertDialogBuilder(requireActivity(), R.style.ThemeOverlay_WebHTV_LightDialog).setView(getBinding().getRoot()).setCancelable(false);
     }
 
     @Override
@@ -91,9 +83,9 @@ public class UpdateDialog extends BaseAlertDialog {
     protected void initEvent() {
         binding.close.setOnClickListener(this::close);
         binding.stableItem.setOnClickListener(view -> toggle(Update.CHANNEL_STABLE));
-        // binding.betaItem.setOnClickListener(view -> toggle(Update.CHANNEL_BETA)); // [Beta 恢复点]
+        binding.betaItem.setOnClickListener(view -> toggle(Update.CHANNEL_BETA));
         binding.stableConfirm.setOnClickListener(view -> update(Update.CHANNEL_STABLE, view));
-        // binding.betaConfirm.setOnClickListener(view -> update(Update.CHANNEL_BETA, view)); // [Beta 恢复点]
+        binding.betaConfirm.setOnClickListener(view -> update(Update.CHANNEL_BETA, view));
         binding.cancel.setOnClickListener(this::action);
     }
 
@@ -115,15 +107,12 @@ public class UpdateDialog extends BaseAlertDialog {
             update(channel, getItem(channel));
             return;
         }
-        // [Beta 恢复点] 暂时注释掉 Beta 的展开逻辑
-        /*
         if (!hasBeta()) return;
         selected = channel;
         stableExpanded = Update.CHANNEL_STABLE.equals(channel);
         betaExpanded = Update.CHANNEL_BETA.equals(channel);
         if (listener != null) listener.onChannel(channel);
         render();
-        */
     }
 
     private void action(View view) {
@@ -149,9 +138,9 @@ public class UpdateDialog extends BaseAlertDialog {
 
     private void render() {
         normalizeSelection();
-        // binding.betaItem.setVisibility(hasBeta() ? View.VISIBLE : View.GONE); // [Beta 恢复点]
+        binding.betaItem.setVisibility(hasBeta() ? View.VISIBLE : View.GONE);
         renderItem(Update.CHANNEL_STABLE, stable);
-        // if (hasBeta()) renderItem(Update.CHANNEL_BETA, beta); // [Beta 恢复点]
+        if (hasBeta()) renderItem(Update.CHANNEL_BETA, beta);
         renderAction();
         binding.close.setVisibility(View.VISIBLE);
         binding.progressPanel.setVisibility(View.GONE);
@@ -165,52 +154,24 @@ public class UpdateDialog extends BaseAlertDialog {
         View content = stableChannel ? binding.stableContent : binding.betaContent;
         item.setSelected(expanded);
         content.setVisibility(expanded ? View.VISIBLE : View.GONE);
-        applyCardTheme(channel, expanded); // 👈 恢复原作者：动态卡片主题
-
         if (stableChannel) {
             binding.stableVersion.setText(getVersion(update));
             binding.stableStatus.setText(getStatus(update));
             binding.stableExpand.setVisibility(hasBeta() && !expanded ? View.VISIBLE : View.GONE);
             binding.stableExpand.setText(R.string.update_expand);
             binding.stableDesc.setText(MarkdownText.render(getBody(update), getString(R.string.update_no_notes)));
-
-            if (update != null && update.hasUpdate()) {
-                binding.stableConfirm.setVisibility(View.VISIBLE);
-                binding.stableConfirm.setEnabled(true);
-                binding.stableConfirm.setText(R.string.update_confirm);
-            } else {
-                binding.stableConfirm.setVisibility(View.GONE);
-            }
+            binding.stableConfirm.setEnabled(update != null && update.hasUpdate());
+            binding.stableConfirm.setText(R.string.update_confirm);
+            binding.stableConfirm.setVisibility(View.GONE);
         } else {
-            // [Beta 恢复点] 暂时注释掉 Beta 卡片的渲染逻辑
-            /*
             binding.betaVersion.setText(getVersion(update));
             binding.betaStatus.setText(getStatus(update));
             binding.betaExpand.setVisibility(!expanded ? View.VISIBLE : View.GONE);
             binding.betaExpand.setText(R.string.update_expand);
             binding.betaDesc.setText(MarkdownText.render(getBody(update), getString(R.string.update_no_notes)));
-
-            if (update != null && update.hasUpdate()) {
-                binding.betaConfirm.setVisibility(View.VISIBLE);
-                binding.betaConfirm.setEnabled(true);
-                binding.betaConfirm.setText(R.string.update_confirm);
-            } else {
-                binding.betaConfirm.setVisibility(View.GONE);
-            }
-            */
-        }
-    }
-
-    /**
-     * 👈 恢复原作者：动态渲染卡片背景和文字颜色，保证在深色/壁纸取色下依然可读
-     */
-    private void applyCardTheme(String channel, boolean expanded) {
-        ThemeTokens tokens = ThemeController.current();
-        boolean stableChannel = Update.CHANNEL_STABLE.equals(channel);
-        if (stableChannel) {
-            UpdateVersionRowTheme.apply(binding.stableItem, binding.stableName, binding.stableVersion, binding.stableStatus, binding.stableExpand, binding.stableDesc, expanded, tokens);
-        } else {
-            UpdateVersionRowTheme.apply(binding.betaItem, binding.betaName, binding.betaVersion, binding.betaStatus, binding.betaExpand, binding.betaDesc, expanded, tokens);
+            binding.betaConfirm.setEnabled(update != null && update.hasUpdate());
+            binding.betaConfirm.setText(R.string.update_confirm);
+            binding.betaConfirm.setVisibility(View.GONE);
         }
     }
 
@@ -236,46 +197,31 @@ public class UpdateDialog extends BaseAlertDialog {
         return update.getText();
     }
 
-    // [Beta 恢复点] 目前强制返回 false，以后恢复时改为：return beta != null && beta.hasManifest();
     private boolean hasBeta() {
-        return false;
+        return beta != null && beta.hasManifest();
     }
 
     private void normalizeSelection() {
-        // [Beta 恢复点] 暂时注释掉
-        /*
         if (hasBeta()) return;
-        selected = Update.CHANNEL_STABLE;
-        stableExpanded = true;
-        betaExpanded = false;
-        */
         selected = Update.CHANNEL_STABLE;
         stableExpanded = true;
         betaExpanded = false;
     }
 
     private Update getSelected() {
-        // [Beta 恢复点] 暂时只返回 stable
-        // return Update.CHANNEL_BETA.equals(selected) ? beta : stable;
-        return stable;
+        return Update.CHANNEL_BETA.equals(selected) ? beta : stable;
     }
 
     private boolean isExpanded(String channel) {
-        // [Beta 恢复点] 暂时只判断 stable
-        // return Update.CHANNEL_BETA.equals(channel) ? betaExpanded : stableExpanded;
-        return stableExpanded;
+        return Update.CHANNEL_BETA.equals(channel) ? betaExpanded : stableExpanded;
     }
 
     private View getItem(String channel) {
-        // [Beta 恢复点] 暂时只返回 stableItem
-        // return Update.CHANNEL_BETA.equals(channel) ? binding.betaItem : binding.stableItem;
-        return binding.stableItem;
+        return Update.CHANNEL_BETA.equals(channel) ? binding.betaItem : binding.stableItem;
     }
 
     private String getSelectedName() {
-        // [Beta 恢复点] 暂时只返回 Stable 名称
-        // return getString(Update.CHANNEL_BETA.equals(selected) ? R.string.update_channel_beta : R.string.update_channel_stable);
-        return getString(R.string.update_channel_stable);
+        return getString(Update.CHANNEL_BETA.equals(selected) ? R.string.update_channel_beta : R.string.update_channel_stable);
     }
 
     private void setDialogWidth(float factor) {
@@ -299,12 +245,10 @@ public class UpdateDialog extends BaseAlertDialog {
         downloading = true;
         boolean indeterminate = progress < 0;
         int value = Math.max(0, Math.min(100, progress));
-
         binding.stableItem.setEnabled(false);
-        // binding.betaItem.setEnabled(false); // [Beta 恢复点]
+        binding.betaItem.setEnabled(false);
         binding.stableConfirm.setEnabled(false);
-        // binding.betaConfirm.setEnabled(false); // [Beta 恢复点]
-
+        binding.betaConfirm.setEnabled(false);
         binding.cancel.setEnabled(true);
         binding.close.setVisibility(View.GONE);
         binding.progressPanel.setVisibility(View.VISIBLE);
@@ -316,9 +260,7 @@ public class UpdateDialog extends BaseAlertDialog {
     }
 
     private boolean isProgressTarget() {
-        // 👈 保留你的防闪退优化：增加 isShowing() 判断
-        return binding != null && isAdded() && getContext() != null
-                && getDialog() != null && getDialog().isShowing();
+        return binding != null && isAdded() && getContext() != null && getDialog() != null;
     }
 
     private String getProgressText(boolean indeterminate, int value, long bytes, long total, long speed, long elapsed) {

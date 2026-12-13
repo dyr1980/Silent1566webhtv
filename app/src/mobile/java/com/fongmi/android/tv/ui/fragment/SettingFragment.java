@@ -19,9 +19,7 @@ import com.fongmi.android.tv.bean.Live;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.databinding.FragmentSettingBinding;
 import com.fongmi.android.tv.db.AppDatabase;
-import com.fongmi.android.tv.setting.ConfigSyncPolicy;
 import com.fongmi.android.tv.event.ConfigEvent;
-import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.impl.ConfigListener;
 import com.fongmi.android.tv.impl.LiveListener;
@@ -32,15 +30,13 @@ import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.dialog.AboutDialog;
 import com.fongmi.android.tv.ui.dialog.AppearanceDialog;
 import com.fongmi.android.tv.ui.dialog.ChoiceDialog;
+import com.fongmi.android.tv.ui.dialog.ConfigDialog;
 import com.fongmi.android.tv.ui.dialog.HistoryDialog;
 import com.fongmi.android.tv.ui.dialog.LiveDialog;
 import com.fongmi.android.tv.ui.dialog.RestoreDialog;
 import com.fongmi.android.tv.ui.dialog.BackupProgressDialog;
 import com.fongmi.android.tv.ui.dialog.SiteDialog;
 import com.fongmi.android.tv.utils.AppVersion;
-import com.fongmi.android.tv.cache.CacheCenter;
-import com.fongmi.android.tv.cache.CachePolicyStore;
-import com.fongmi.android.tv.ui.dialog.CacheManagementDialog;
 import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PermissionUtil;
@@ -102,23 +98,10 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     }
 
     private void setCacheText() {
-        if (!CachePolicyStore.isManagementEnabled()) {
-            FileUtil.getCacheSize(new Callback() {
-                @Override
-                public void success(String result) {
-                    if (mBinding != null && isAdded()) mBinding.cacheText.setText(result);
-                }
-            });
-            return;
-        }
-        mBinding.cacheText.setText(R.string.cache_management_scanning);
-        CacheCenter.get().requestSnapshot(false, snapshot -> {
-            if (mBinding != null && isAdded()) {
-                String total = FileUtil.byteCountToDisplaySize(snapshot.totalBytes());
-                long quota = snapshot.systemQuotaBytes();
-                mBinding.cacheText.setText(quota > 0
-                        ? getString(R.string.cache_management_inline, total, FileUtil.byteCountToDisplaySize(quota))
-                        : total);
+        FileUtil.getCacheSize(new Callback() {
+            @Override
+            public void success(String result) {
+                mBinding.cacheText.setText(result);
             }
         });
     }
@@ -130,24 +113,18 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.live.setOnClickListener(this::onLive);
         mBinding.wall.setOnClickListener(this::onWall);
         mBinding.appearance.setOnClickListener(this::onAppearance);
-        mBinding.cache.setOnClickListener(this::onCacheClear);
-        // The plain click restores the pre-split one-key clear; the panel moved to the long press.
-        // The row stays single-line by user request, so §15.2's "not long-press only" intent is a
-        // recorded deviation rather than a printed hint (docs/CACHE-MGMT-01-cache-management-design.md).
-        mBinding.cache.setOnLongClickListener(this::onCacheManage);
+        mBinding.cache.setOnClickListener(this::onCache);
         mBinding.backup.setOnClickListener(this::onBackup);
         mBinding.enhance.setOnClickListener(this::onEnhance);
-        mBinding.tmdb.setOnClickListener(this::onTmdb);
-        mBinding.ai.setOnClickListener(this::onAi);
-        mBinding.personal.setOnClickListener(this::onPersonal);
         mBinding.player.setOnClickListener(this::onPlayer);
-        mBinding.ad.setOnClickListener(this::onAd);
         mBinding.danmaku.setOnClickListener(this::onDanmaku);
-        mBinding.subtitle.setOnClickListener(this::onSubtitle);
         mBinding.restore.setOnClickListener(this::onRestore);
         mBinding.version.setOnClickListener(this::onVersion);
+        mBinding.vod.setOnLongClickListener(this::onVodEdit);
         mBinding.vodHome.setOnClickListener(this::onVodHome);
+        mBinding.live.setOnLongClickListener(this::onLiveEdit);
         mBinding.liveHome.setOnClickListener(this::onLiveHome);
+        mBinding.wall.setOnLongClickListener(this::onWallEdit);
         mBinding.incognito.setOnClickListener(this::setIncognito);
         mBinding.vodHistory.setOnClickListener(this::onVodHistory);
         mBinding.liveHistory.setOnClickListener(this::onLiveHistory);
@@ -170,12 +147,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     private void load(Config config) {
         switch (config.getType()) {
             case 0:
-                String previousVodUrl = VodConfig.getUrl();
                 VodConfig.load(config, getCallback());
-                if (ConfigSyncPolicy.shouldSyncLive(previousVodUrl, LiveConfig.getUrl())) {
-                    Config liveConfig = AppDatabase.get().getConfigDao().find(config.getUrl(), 1);
-                    if (liveConfig != null) LiveConfig.load(liveConfig, new Callback());
-                }
                 break;
             case 1:
                 LiveConfig.load(config, getCallback());
@@ -219,15 +191,30 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     }
 
     private void onVod(View view) {
-        HistoryDialog.create().vod().manage().show(this);
+        ConfigDialog.create().vod().show(this);
     }
 
     private void onLive(View view) {
-        HistoryDialog.create().live().manage().show(this);
+        ConfigDialog.create().live().show(this);
     }
 
     private void onWall(View view) {
-        HistoryDialog.create().wall().manage().show(this);
+        ConfigDialog.create().wall().show(this);
+    }
+
+    private boolean onVodEdit(View view) {
+        ConfigDialog.create().vod().edit().show(this);
+        return true;
+    }
+
+    private boolean onLiveEdit(View view) {
+        ConfigDialog.create().live().edit().show(this);
+        return true;
+    }
+
+    private boolean onWallEdit(View view) {
+        ConfigDialog.create().wall().edit().show(this);
+        return true;
     }
 
     private void onVodHome(View view) {
@@ -250,32 +237,12 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         getRoot().change(2);
     }
 
-    private void onAd(View view) {
-        getRoot().change(9);
-    }
-
     private void onDanmaku(View view) {
         getRoot().change(4);
     }
 
-    private void onSubtitle(View view) {
-        getRoot().change(6);
-    }
-
     private void onEnhance(View view) {
         getRoot().change(3);
-    }
-
-    private void onTmdb(View view) {
-        getRoot().change(7);
-    }
-
-    private void onAi(View view) {
-        getRoot().change(8);
-    }
-
-    private void onPersonal(View view) {
-        getRoot().change(5);
     }
 
     private void onAppearance(View view) {
@@ -321,89 +288,47 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.dohText.setText(doh.getName());
     }
 
-    /**
-     * The settings row's plain click: clear every cache at once, the way this row behaved before it
-     * opened the cache management panel.
-     *
-     * <p>The full clean runs in the background and reports itself through a notification without
-     * opening the panel; the row re-reads itself when the cleanup publishes its change. With cache
-     * management switched off the legacy {@link FileUtil#clearCache} path is kept, because the panel
-     * and its cleanup engine belong to the feature that switch turns off.</p>
-     */
-    private void onCacheClear(View view) {
-        if (!CachePolicyStore.isManagementEnabled()) {
-            FileUtil.clearCache(new Callback() {
-                @Override
-                public void success() {
-                    setCacheText();
-                }
-            });
-            return;
-        }
-        CacheManagementDialog.cleanEverything();
-    }
-
-    /**
-     * The settings row's long press: open the cache management panel (graded cleanup, module
-     * limits, auto cleanup and the running state).
-     *
-     * <p>With the plain click now clearing everything this is the panel's only entry. The row stays
-     * single-line by user request, so the gesture is not printed under the title and the panel is
-     * reached by the long press alone (deviation recorded in
-     * docs/CACHE-MGMT-01-cache-management-design.md). With cache management switched off there is
-     * no panel to open, so the long press keeps the legacy behaviour and repeats the plain clear.</p>
-     */
-    private boolean onCacheManage(View view) {
-        if (!CachePolicyStore.isManagementEnabled()) {
-            onCacheClear(view);
-            return true;
-        }
-        CacheManagementDialog.show(this);
-        return true;
+    private void onCache(View view) {
+        FileUtil.clearCache(new Callback() {
+            @Override
+            public void success() {
+                setCacheText();
+            }
+        });
     }
 
     private void onBackup(View view) {
         PermissionUtil.requestFile(this, allGranted -> {
-            if (!allGranted) {
-                Notify.show(R.string.backup_permission_denied);
-                return;
-            }
             BackupProgressDialog progress = BackupProgressDialog.open(getParentFragmentManager(), "备份应用数据");
             AppDatabase.backup(new Callback() {
-                @Override
-                public void success() {
-                    progress.finish();
-                    Notify.show(R.string.backup_success);
-                }
+            @Override
+            public void success() {
+                progress.finish();
+                Notify.show(R.string.backup_success);
+            }
 
-                @Override
-                public void error() {
-                    progress.finish();
-                    Notify.show(R.string.backup_fail);
-                }
+            @Override
+            public void error() {
+                progress.finish();
+                Notify.show(R.string.backup_fail);
+            }
             }, progress::update);
         });
     }
 
     private void onRestore(View view) {
-        PermissionUtil.requestFile(this, allGranted -> {
-            if (!allGranted) {
-                Notify.show(R.string.backup_permission_denied);
-                return;
+        PermissionUtil.requestFile(this, allGranted -> RestoreDialog.create().show(requireActivity(), new Callback() {
+            @Override
+            public void success() {
+                Notify.show(R.string.restore_success);
+                setOtherText();
             }
-            RestoreDialog.create().show(requireActivity(), new Callback() {
-                @Override
-                public void success() {
-                    Notify.show(R.string.restore_success);
-                    setOtherText();
-                }
 
-                @Override
-                public void error() {
-                    Notify.show(R.string.restore_fail);
-                }
-            });
-        });
+            @Override
+            public void error() {
+                Notify.show(R.string.restore_fail);
+            }
+        }));
     }
 
     private void initConfig() {
@@ -424,19 +349,6 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         setWallText();
     }
 
-    /**
-     * Re-reads the cache inventory the moment a cleanup (or any other cache mutation) finishes.
-     *
-     * <p>The settings row used to keep showing the pre-cleanup value until the user switched to
-     * another page and back, because nothing told it the cache had changed.</p>
-     */
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onRefreshEvent(RefreshEvent event) {
-        if (event.getType() != RefreshEvent.Type.CACHE) return;
-        if (mBinding == null || !isAdded()) return;
-        setCacheText();
-    }
-
     private void setWallText() {
         mBinding.wallUrl.setText(Setting.getWallDesc(WallConfig.getDesc()));
     }
@@ -451,6 +363,5 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     public void onDestroyView() {
         super.onDestroyView();
         EventBus.getDefault().unregister(this);
-        mBinding = null;
     }
 }

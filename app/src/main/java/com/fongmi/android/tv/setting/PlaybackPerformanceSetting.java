@@ -2,7 +2,6 @@ package com.fongmi.android.tv.setting;
 
 import android.content.SharedPreferences;
 
-import com.fongmi.android.tv.player.exo.ExoDecoderRuntimeProfiles;
 import com.github.catvod.utils.Prefers;
 
 import java.util.Collections;
@@ -34,8 +33,6 @@ public class PlaybackPerformanceSetting {
     private static final String KEY_EXO_LOAD_CONTROL_MIGRATED = "playback_performance_exo_load_control_v2";
     private static final String KEY_EXO_BACK_BUFFER_MIGRATED = "playback_performance_exo_back_buffer_v1";
     private static final String KEY_EXO_REBUFFER_MIGRATED = "playback_performance_exo_rebuffer_v3";
-    private static final String KEY_EXO_FRAME_SCHEDULING_PARITY_MIGRATED =
-            "playback_performance_exo_frame_scheduling_parity_v1";
     private static final String KEY_MPV_REBUFFER_MIGRATED = "playback_performance_mpv_rebuffer_v1";
     private static final String KEY_MPV_AUTO_BASELINE_MIGRATED = "playback_performance_mpv_auto_baseline_v1";
     private static final String KEY_PROFILE_MERGE_SCHEMA =
@@ -61,7 +58,6 @@ public class PlaybackPerformanceSetting {
             "perf_dv7_hdr10_fallback";
     private static final String KEY_MPV_DV7_HANDLING = "perf_mpv_dv7_handling";
     private static final String KEY_DV7_HANDLING = "perf_dv7_handling";
-    private static final String KEY_DEFERRED_CUES = "perf_deferred_cues";
     private static final String KEY_SOFT_VIDEO_TUNE = "perf_soft_video_tune";
     private static final String KEY_HIGH_BUFFER = "perf_high_buffer";
     private static final String KEY_BANDWIDTH_METER = "perf_bandwidth_meter";
@@ -82,7 +78,6 @@ public class PlaybackPerformanceSetting {
         migrateExoLoadControl();
         migrateExoBackBuffer();
         migrateExoRebuffer();
-        migrateExoFrameSchedulingParity();
         migrateMpvRebuffer();
         migrateMpvAutoBaseline();
         // The former recommended-profile rollback must not run after the
@@ -215,14 +210,10 @@ public class PlaybackPerformanceSetting {
     }
 
     public static String getProfileName() {
-        return getProfileName(PlayerSetting.getPlayer());
-    }
-
-    public static String getProfileName(int kernel) {
-        int profile = getProfile(kernel);
+        int profile = getProfile();
         return switch (profile) {
             case PROFILE_AUTO -> {
-                int count = getOverrideCount(kernel);
+                int count = getOverrideCount(PlayerSetting.getPlayer());
                 yield count == 0 ? "自动" : "自动（已覆盖" + count + "项）";
             }
             case PROFILE_COMPATIBLE,
@@ -335,7 +326,7 @@ public class PlaybackPerformanceSetting {
 
     public static boolean isVideoDurationProgressEnabled() {
         ensureInitialized();
-        return Prefers.getBoolean(KEY_VIDEO_DURATION_PROGRESS, false);
+        return Prefers.getBoolean(KEY_VIDEO_DURATION_PROGRESS, true);
     }
 
     public static void putVideoDurationProgressEnabled(boolean value) {
@@ -421,16 +412,6 @@ public class PlaybackPerformanceSetting {
         return getDv7HandlingMode() == DV7_HANDLING_P81;
     }
 
-    /** Deferred remote-Matroska Cues (E-SP2). Default on; off restores read-at-start. */
-    public static boolean isDeferredCuesEnabled() {
-        ensureInitialized();
-        return Prefers.getBoolean(KEY_DEFERRED_CUES, true);
-    }
-
-    public static void putDeferredCuesEnabled(boolean value) {
-        putCustom(KEY_DEFERRED_CUES, value, PlaybackPerformanceCatalog.DEFERRED_CUES);
-    }
-
     /** HDR10 is used only when the user explicitly selects the HDR10 handling mode. */
     public static boolean isDv7FallbackAllowed() {
         ensureInitialized();
@@ -499,11 +480,7 @@ public class PlaybackPerformanceSetting {
 
     public static String getSummary() {
         ensureInitialized();
-        // The decoder exclusion is EXO-only, while the profile name follows the selected kernel.
-        // Appending it for MPV/IJK would report a hardware-decode fallback that cannot happen there.
-        String exclusions = PlayerSetting.getPlayer() == PlayerSetting.EXO
-                ? ExoDecoderRuntimeProfiles.process().blacklistSummary() : "";
-        return exclusions.isEmpty() ? getProfileName() : getProfileName() + "，" + exclusions;
+        return getProfileName();
     }
 
     public static String getForwardBufferText() {
@@ -586,7 +563,7 @@ public class PlaybackPerformanceSetting {
     private static void putRecommendedFlags() {
         put(KEY_CODEC_ASYNC_QUEUEING, true);
         put(KEY_DYNAMIC_SCHEDULING, true);
-        put(KEY_VIDEO_DURATION_PROGRESS, false);
+        put(KEY_VIDEO_DURATION_PROGRESS, true);
         put(KEY_LATE_DROP_INPUT, true);
         put(KEY_TRACK_LIMIT, true);
         put(KEY_ADAPTIVE_DOWNGRADE, true);
@@ -733,20 +710,6 @@ public class PlaybackPerformanceSetting {
     }
 
     static boolean shouldMigrateExoRebuffer(int profile) {
-        return clampProfile(profile) != PROFILE_CUSTOM;
-    }
-
-    private static void migrateExoFrameSchedulingParity() {
-        if (Prefers.getBoolean(KEY_EXO_FRAME_SCHEDULING_PARITY_MIGRATED)) return;
-        int profile = clampProfile(Prefers.getInt(profileKey(PlayerSetting.EXO), PROFILE_RECOMMENDED));
-        if (shouldMigrateExoFrameSchedulingParity(profile)
-                && !isOverridden(PlayerSetting.EXO, PlaybackPerformanceCatalog.DURATION_PROGRESS)) {
-            put(KEY_VIDEO_DURATION_PROGRESS, false);
-        }
-        Prefers.put(KEY_EXO_FRAME_SCHEDULING_PARITY_MIGRATED, true);
-    }
-
-    static boolean shouldMigrateExoFrameSchedulingParity(int profile) {
         return clampProfile(profile) != PROFILE_CUSTOM;
     }
 
@@ -961,22 +924,10 @@ public class PlaybackPerformanceSetting {
 
     private static int rawProfileValue(String key, int fallback) {
         try {
-            SharedPreferences prefs = Prefers.getPrefers();
-            if (prefs.contains(key)) {
-                try {
-                    return clampProfile(prefs.getInt(key, fallback));
-                } catch (ClassCastException ignored) {
-                }
-                try {
-                    return clampProfile((int) prefs.getLong(key, fallback));
-                } catch (ClassCastException ignored) {
-                }
-                try {
-                    return clampProfile((int) prefs.getFloat(key, fallback));
-                } catch (ClassCastException ignored) {
-                }
-            }
-            return clampProfile(fallback);
+            Object value = Prefers.getPrefers().getAll().get(key);
+            return value instanceof Number
+                    ? clampProfile(((Number) value).intValue())
+                    : clampProfile(fallback);
         } catch (Throwable ignored) {
             return clampProfile(fallback);
         }

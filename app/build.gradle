@@ -177,8 +177,8 @@ dependencies {
     implementation project(':chaquo')
     implementation project(':nodejs')
     implementation project(':quickjs')
-    implementation libs.quickjs.android // 👈 已新增：补全 QuickJS Android 依赖
-    implementation libs.quickjs.java    // 👈 已新增：补全 QuickJS Java 依赖
+    implementation libs.quickjs.android // 👈 补全 QuickJS Android 依赖
+    implementation libs.quickjs.java    // 👈 补全 QuickJS Java 依赖
     implementation libs.appcompat
     implementation libs.lifecycle.service
     implementation libs.media

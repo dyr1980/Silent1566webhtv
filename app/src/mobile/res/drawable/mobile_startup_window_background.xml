@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- dyr1980 自定义：手机启动页 = 深蓝底 + 居中水晶立方体 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
-        <bitmap
-            android:gravity="fill"
-            android:src="@drawable/mobile_startup" />
+        <shape android:shape="rectangle">
+            <solid android:color="#09284E" />
+        </shape>
     </item>
+    <item
+        android:drawable="@drawable/dyr_splash_cube"
+        android:gravity="center" />
 </layer-list>

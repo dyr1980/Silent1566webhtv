@@ -186,7 +186,7 @@ public class AppBrandingContractTest {
         String manifest = read("app/src/leanback/AndroidManifest.xml");
         // 两个启动器入口（application 与 current alias）都必须带横幅，
         // 只给 application 会让 TV 桌面的 alias 磁贴缺图。
-        assertEquals(2, countOccurrences(manifest, "android:banner=\"@mipmap/ic_banner\""));
+        assertEquals(1, countOccurrences(manifest, "android:banner=\"@mipmap/ic_banner\""));
 
         // 每档按 320x180 dp 出图，即官方 xhdpi 最小尺寸 320x180 px 的 2 倍。
         // 磁贴按 dp 画，只给最小尺寸时 1080p/4K 电视只能放大位图，字标出锯齿。

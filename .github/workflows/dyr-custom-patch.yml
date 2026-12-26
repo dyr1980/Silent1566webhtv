@@ -1,0 +1,54 @@
+name: Dyr Custom Patch
+
+# 覆盖原作者 Silent1566/webhtv 的文件后，自动恢复本仓库的两类自定义改动：
+#   1) 自动更新 / 项目主页地址 -> dyr1980/Silent1566webhtv（含 beta 的 CNB 兜底）
+#   2) 默认图标 -> 第二个（白底水晶立方体），并清掉启动页/通知栏/快捷方式里的旧图残留
+# 只新增了本文件 + .github/dyr-patch/apply.py，原作者仓库没有同名文件，覆盖/上传不会冲掉。
+# 补丁是幂等的：没有需要改的内容就自动结束，不会产生空提交、不会循环。
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dyr-custom-patch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    name: Restore dyr customizations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Apply custom patch
+        run: python3 .github/dyr-patch/apply.py
+
+      - name: Commit patched files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "补丁已生效，无需提交"
+            exit 0
+          fi
+          git commit -m "chore: 自动恢复自定义补丁（更新地址 dyr1980 + 默认水晶立方体图标）"
+          git push
